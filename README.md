@@ -29,7 +29,7 @@ Django மற்றும் Django REST Framework (DRF) கொண்டு உ�
 | 21 | **API Contract Testing** | `python3 scripts/run_contract_and_dast_tests.py` | OpenAPI 3.0 Schema & JSON Contract சரிபார்ப்பு (CI-ல் தானியங்கி) |
 | 22 | **Automated DAST Security Scan** | `python3 scripts/run_contract_and_dast_tests.py` | SQLi, XSS, Auth Bypass, CORS, Security Headers & 500 Leak சோதனை (CI-ல் தானியங்கி) |
 
-## Docker Compose Production Stack (PostgreSQL 16 + Redis 7 + Celery + Gunicorn)
+## Docker Compose Production Stack (7 Services: Nginx + Gunicorn + PostgreSQL + Redis + Celery + Prometheus + Grafana)
 
 Docker Desktop-ஐத் திறந்த பிறகு, ஒரே கட்டளையில் முழு Production அமைப்பையும் இயக்கலாம்:
 
@@ -37,16 +37,24 @@ Docker Desktop-ஐத் திறந்த பிறகு, ஒரே கட்
 docker compose up --build
 ```
 
-இதில் 4 container-கள் ஒன்றாக இயங்கும்:
-- **`db`** (`postgres:16-alpine`): PostgreSQL 16 + Persistent Connection Pooling (`CONN_MAX_AGE=60`)
+இதில் 7 container-கள் ஒன்றாக இயங்கும்:
+- **`nginx`** (`nginx:1.27-alpine`): Reverse Proxy → `http://127.0.0.1:8080` (`X-Proxy-By: Nginx-Reverse-Proxy`)
+- **`web`** (`Gunicorn` + Django): `http://127.0.0.1:8002` (Prometheus scrape endpoint: `/metrics`)
+- **`db`** (`postgres:16-alpine`): PostgreSQL 16 + Connection Pooling (`CONN_MAX_AGE=60`)
 - **`redis`** (`redis:7-alpine`): Redis Cache + Rate Limit Store + Celery Broker
-- **`web`** (`Gunicorn` + Django): `http://127.0.0.1:8002` (Swagger UI: `http://127.0.0.1:8002/api/docs/`)
 - **`celery_worker`**: Redis Queue-ல் இருந்து பின்னணிப் பணிகளை (Async Jobs) இயக்கும் Worker
+- **`prometheus`** (`prom/prometheus`): `http://127.0.0.1:9090` (Targets: `/targets` — `django-rest-api` = **UP**)
+- **`grafana`** (`grafana/grafana`): `http://127.0.0.1:3001` (Login: `admin` / `admin` — Prometheus DataSource & Live Dashboard தானாக இணைக்கப்பட்டிருக்கும்!)
 
-Docker Stack மீது அனைத்து 17 கருத்துகளையும் சோதிக்க:
+### 3-படி சரிபார்ப்பு (Nginx → Prometheus → Grafana):
+1. **Nginx வழியாக API சோதிக்க:** `curl -i http://127.0.0.1:8080/api/v1/health/` (Header-ல் `X-Proxy-By: Nginx-Reverse-Proxy` வரும்)
+2. **Prometheus Targets பார்க்க:** http://127.0.0.1:9090/targets → `django-rest-api` = **UP**; Graph-ல் `django_api_requests_total` இயக்கவும்
+3. **Grafana Dashboard பார்க்க:** http://127.0.0.1:3001 (`admin`/`admin`) → **Production API Lab → Django REST API — Live Observability Dashboard**
+
+அல்லது மூன்றையும் ஒரே கட்டளையில் தானாகச் சரிபார்க்க:
 
 ```bash
-python3 scripts/experience_all_concepts.py http://127.0.0.1:8002
+python3 scripts/verify_nginx_prometheus_grafana.py
 ```
 
 நிறுத்த:

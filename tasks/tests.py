@@ -412,3 +412,14 @@ class EnterpriseObservabilityAndSecurityAPITest(APITestCase):
         self.assertEqual(schema.status_code, status.HTTP_200_OK)
         self.assertIn("/api/v1/tracing/demo/", schema.data["paths"])
         self.assertIn("/api/v1/profiling/n-plus-one/", schema.data["paths"])
+
+    def test_prometheus_metrics_endpoint(self):
+        """Prometheus /metrics endpoint சரியான text/plain வடிவத்தில் அளவீடுகளைத் தரும்."""
+        self.client.get(reverse("v1-health-check"))
+        res = self.client.get(reverse("prometheus-metrics"))
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertIn("text/plain", res["Content-Type"])
+        body = res.content.decode("utf-8")
+        self.assertIn("django_api_up 1", body)
+        self.assertIn("django_api_requests_total", body)
+        self.assertIn("django_api_sql_queries_total", body)

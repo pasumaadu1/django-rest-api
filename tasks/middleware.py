@@ -20,6 +20,7 @@ _metrics_lock = threading.Lock()
 API_METRICS = {
     "total_requests": 0,
     "status_groups": defaultdict(int),
+    "status_codes": defaultdict(int),  # (method, path, status) -> count
     "endpoints": defaultdict(lambda: {"count": 0, "total_ms": 0.0, "total_queries": 0}),
     "recent_logs": [],
     "slow_queries": [],  # மெதுவான SQL query-களின் பதிவு
@@ -71,6 +72,52 @@ def get_metrics_snapshot():
             "recent_slow_queries": list(API_METRICS["slow_queries"][-10:]),
             "recent_logs": list(API_METRICS["recent_logs"][-10:]),
         }
+
+
+def render_prometheus_metrics() -> str:
+    """
+    Prometheus-க்குத் தேவையான அதிகாரப்பூர்வ text/plain (0.0.4) வடிவத்தில்
+    அனைத்து நேரடி API & DB அளவீடுகளையும் உருவாக்கும்.
+    """
+    lines = [
+        "# HELP django_api_up Whether the Django REST API instance is up (1 = UP)",
+        "# TYPE django_api_up gauge",
+        "django_api_up 1",
+        "# HELP django_api_requests_total Total HTTP requests processed by method, path, and status",
+        "# TYPE django_api_requests_total counter",
+    ]
+    with _metrics_lock:
+        for (method, path, code), count in sorted(API_METRICS["status_codes"].items()):
+            safe_path = path.replace('"', '\\"')
+            lines.append(
+                f'django_api_requests_total{{method="{method}",path="{safe_path}",status="{code}"}} {count}'
+            )
+
+        lines.extend([
+            "# HELP django_api_status_group_total Total HTTP requests grouped by 2xx/4xx/5xx",
+            "# TYPE django_api_status_group_total counter",
+        ])
+        for grp, count in sorted(API_METRICS["status_groups"].items()):
+            lines.append(f'django_api_status_group_total{{group="{grp}"}} {count}')
+
+        lines.extend([
+            "# HELP django_api_request_latency_ms_avg Average latency in milliseconds per endpoint",
+            "# TYPE django_api_request_latency_ms_avg gauge",
+        ])
+        for path, stats in sorted(API_METRICS["endpoints"].items()):
+            safe_path = path.replace('"', '\\"')
+            avg = round(stats["total_ms"] / stats["count"], 2) if stats["count"] else 0.0
+            lines.append(f'django_api_request_latency_ms_avg{{path="{safe_path}"}} {avg}')
+
+        lines.extend([
+            "# HELP django_api_sql_queries_total Total SQL queries executed per endpoint",
+            "# TYPE django_api_sql_queries_total counter",
+        ])
+        for path, stats in sorted(API_METRICS["endpoints"].items()):
+            safe_path = path.replace('"', '\\"')
+            lines.append(f'django_api_sql_queries_total{{path="{safe_path}"}} {stats["total_queries"]}')
+
+    return "\n".join(lines) + "\n"
 
 
 def _parse_w3c_traceparent(header_value: str):
@@ -181,6 +228,7 @@ class ObservabilityMiddleware:
         with _metrics_lock:
             API_METRICS["total_requests"] += 1
             API_METRICS["status_groups"][status_group] += 1
+            API_METRICS["status_codes"][(request.method, request.path, str(response.status_code))] += 1
             ep = API_METRICS["endpoints"][request.path]
             ep["count"] += 1
             ep["total_ms"] += duration_ms

@@ -25,6 +25,7 @@ from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.db import IntegrityError, close_old_connections, connection, transaction
 from django.db.models import F
+from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.authtoken.models import Token
@@ -40,6 +41,7 @@ from .middleware import (
     get_metrics_snapshot,
     get_recent_traces,
     record_span,
+    render_prometheus_metrics,
 )
 from .models import (
     AsyncJob,
@@ -644,6 +646,14 @@ def security_validate_demo(request):
 def api_metrics(request):
     """நேரடி API அளவீடுகள் (Total requests, 2xx/4xx/5xx, Avg Latency, Recent Trace Logs)."""
     return Response(get_metrics_snapshot())
+
+
+def prometheus_metrics_view(request):
+    """Prometheus scrape செய்வதற்கான /metrics endpoint (text/plain; version=0.0.4)."""
+    return HttpResponse(
+        render_prometheus_metrics(),
+        content_type="text/plain; version=0.0.4; charset=utf-8",
+    )
 
 
 # ---------------------------------------------------------------------------

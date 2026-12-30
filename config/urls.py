@@ -6,9 +6,13 @@ from drf_spectacular.views import (
     SpectacularRedocView,
     SpectacularSwaggerView,
 )
+from tasks.views import prometheus_metrics_view
 
 urlpatterns = [
     path("admin/", admin.site.urls),
+    # Prometheus Scrape Endpoint (/metrics)
+    path("metrics", prometheus_metrics_view, name="prometheus-metrics"),
+    path("metrics/", prometheus_metrics_view, name="prometheus-metrics-slash"),
     # OpenAPI 3.0 Schema & Interactive API Documentation
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
     path(

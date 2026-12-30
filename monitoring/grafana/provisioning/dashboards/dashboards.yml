@@ -1,0 +1,12 @@
+# Grafana தொடங்கும் போதே நமது Django REST API Dashboard-ஐ தானாக ஏற்றும்
+apiVersion: 1
+
+providers:
+  - name: "Django API Dashboards"
+    orgId: 1
+    folder: "Production API Lab"
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /var/lib/grafana/dashboards

@@ -1,8 +1,10 @@
-# Full Production Stack: Django (Gunicorn) + PostgreSQL 16 + Redis 7 + Celery Worker
+# Full Production Stack (7 Services):
+# Nginx Reverse Proxy -> Django (Gunicorn) -> PostgreSQL 16 + Redis 7 + Celery Worker
+# + Prometheus (Port 9090) + Grafana (Port 3001)
 # இயக்க: docker compose up --build
 
 services:
-  # 1. PostgreSQL 16 தரவுத்தளம் (Primary Database + Row-level Locking & Connection Pooling)
+  # 1. PostgreSQL 16 தரவுத்தளம்
   db:
     image: postgres:16-alpine
     container_name: django_api_postgres
@@ -21,7 +23,7 @@ services:
       timeout: 5s
       retries: 10
 
-  # 2. Redis 7 (Caching + Rate Limiting Store + Celery Message Broker)
+  # 2. Redis 7 (Cache + Rate Limit Store + Celery Message Broker)
   redis:
     image: redis:7-alpine
     container_name: django_api_redis
@@ -44,7 +46,7 @@ services:
     environment:
       DJANGO_DEBUG: ${DJANGO_DEBUG:-False}
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-change-this-in-real-production}
-      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,0.0.0.0,web}
+      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,0.0.0.0,web,nginx}
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
       POSTGRES_DB: ${POSTGRES_DB:-django_api_db}
@@ -60,7 +62,7 @@ services:
       redis:
         condition: service_healthy
 
-  # 4. Celery Worker (பின்னணி Asynchronous Task Queue செயலாக்கி)
+  # 4. Celery Worker (Asynchronous Task Queue செயலாக்கி)
   celery_worker:
     build: .
     container_name: django_api_celery
@@ -85,6 +87,51 @@ services:
       web:
         condition: service_started
 
+  # 5. Nginx Reverse Proxy (Client -> Nginx:8080 -> Gunicorn web:8000)
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: django_api_nginx
+    restart: unless-stopped
+    ports:
+      - "${NGINX_PORT:-8080}:80"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      web:
+        condition: service_started
+
+  # 6. Prometheus (Port 9090 — ஒவ்வொரு 5 வினாடிக்கும் web:8000/metrics சேகரிக்கும்)
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: django_api_prometheus
+    restart: unless-stopped
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      web:
+        condition: service_started
+
+  # 7. Grafana (Port 3001 — Prometheus DataSource + Live Dashboard தானாக இணைக்கப்பட்டிருக்கும்)
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: django_api_grafana
+    restart: unless-stopped
+    ports:
+      - "${GRAFANA_PORT:-3001}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      prometheus:
+        condition: service_started
+
 volumes:
-  # Container நிறுத்தினாலும் PostgreSQL தரவுகள் பாதுகாப்பாக நிலைத்திருக்க
   postgres_data:
+  grafana_data:
