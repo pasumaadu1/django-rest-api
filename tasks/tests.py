@@ -340,3 +340,14 @@ class AdvancedProductionConceptsAPITest(APITestCase):
         blocked = self.client.get(url)
         self.assertEqual(blocked.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
         self.assertIn("Retry-After", blocked)
+
+    def test_celery_shared_task_executes_async_job(self):
+        """Celery @shared_task (execute_async_job) சரியாக AsyncJob-ஐ முடிப்பதை உறுதி செய்யும்."""
+        from .tasks import execute_async_job
+
+        job = AsyncJob.objects.create(job_type="celery_ci_report")
+        result = execute_async_job.apply(args=[job.id, 0.01]).get()
+        job.refresh_from_db()
+
+        self.assertEqual(job.status, AsyncJob.STATUS_COMPLETED)
+        self.assertEqual(result["executor"], "celery_worker")

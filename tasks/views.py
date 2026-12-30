@@ -19,6 +19,7 @@ import threading
 import time
 from collections import deque
 
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.db import IntegrityError, close_old_connections, connection, transaction
@@ -54,6 +55,8 @@ from .serializers import (
     WebhookSubscriptionSerializer,
 )
 
+from .tasks import execute_async_job
+
 # SQLite-ல் multi-thread Pessimistic Locking-ஐ உறுதி செய்யும் Lock
 _booking_lock = threading.Lock()
 
@@ -65,11 +68,17 @@ _booking_lock = threading.Lock()
 
 @api_view(["GET"])
 def health_check(request):
-    """API சேவை நலன் சரிபார்ப்பு (Health Check)."""
+    """API சேவை நலன் + தற்போது இயங்கும் DB / Cache / Queue விவரம்."""
+    db_engine = settings.DATABASES["default"]["ENGINE"].split(".")[-1]
+    cache_backend = settings.CACHES["default"]["BACKEND"].split(".")[-1]
+    queue_backend = "celery_redis" if settings.CELERY_BROKER_URL else "local_threadpool"
     return Response(
         {
             "status": "ok",
             "service": "django-rest-api",
+            "database": db_engine,
+            "cache": cache_backend,
+            "queue": queue_backend,
             "timestamp": timezone.now().isoformat(),
         }
     )
@@ -760,16 +769,23 @@ def enqueue_async_job(request):
         payload=payload if isinstance(payload, dict) else {},
     )
 
-    # சோதனை சூழலில் (sync=true அனுப்பினால்) உடனே இயக்கலாம்; இல்லையேல் background queue-ல் இயங்கும்
+    # சோதனை சூழலில் (sync=true) உடனே இயக்கலாம்;
+    # CELERY_BROKER_URL இருந்தால் Redis + Celery Worker-க்கு அனுப்பும்; இல்லையேல் local ThreadPool!
     if request.data.get("sync") is True:
         _run_background_job(job.id, duration)
         job.refresh_from_db()
+        queue_backend = "sync_test"
+    elif settings.CELERY_BROKER_URL:
+        execute_async_job.delay(job.id, duration)
+        queue_backend = "celery_redis"
     else:
         _job_executor.submit(_run_background_job, job.id, duration)
+        queue_backend = "local_threadpool"
 
     return Response(
         {
             "message": "பணி Queue-ல் சேர்க்கப்பட்டது (202 Accepted) — பின்னணியில் இயங்கும்.",
+            "queue_backend": queue_backend,
             "poll_url": f"/api/v1/jobs/{job.id}/",
             "job": AsyncJobSerializer(job).data,
         },

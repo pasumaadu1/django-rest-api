@@ -24,7 +24,33 @@ Django மற்றும் Django REST Framework (DRF) கொண்டு உ�
 | 16 | **DB Connection Pooling** | `GET /api/v1/db/pool-status/` | `CONN_MAX_AGE=60`, `CONN_HEALTH_CHECKS=True`, Connection மறுபயன்பாடு |
 | 17 | **Sliding Window Rate Limiting** | `GET /api/v1/rate-limited/sliding-window/` | 10 வினாடி rolling window-ல் 4 requests; 5-வது `429` + `Retry-After` |
 
-## Ubuntu WSL-ல் இயக்குவது எப்படி?
+## Docker Compose Production Stack (PostgreSQL 16 + Redis 7 + Celery + Gunicorn)
+
+Docker Desktop-ஐத் திறந்த பிறகு, ஒரே கட்டளையில் முழு Production அமைப்பையும் இயக்கலாம்:
+
+```bash
+docker compose up --build
+```
+
+இதில் 4 container-கள் ஒன்றாக இயங்கும்:
+- **`db`** (`postgres:16-alpine`): PostgreSQL 16 + Persistent Connection Pooling (`CONN_MAX_AGE=60`)
+- **`redis`** (`redis:7-alpine`): Redis Cache + Rate Limit Store + Celery Broker
+- **`web`** (`Gunicorn` + Django): `http://127.0.0.1:8002` (Swagger UI: `http://127.0.0.1:8002/api/docs/`)
+- **`celery_worker`**: Redis Queue-ல் இருந்து பின்னணிப் பணிகளை (Async Jobs) இயக்கும் Worker
+
+Docker Stack மீது அனைத்து 17 கருத்துகளையும் சோதிக்க:
+
+```bash
+python3 scripts/experience_all_concepts.py http://127.0.0.1:8002
+```
+
+நிறுத்த:
+
+```bash
+docker compose down
+```
+
+## Ubuntu WSL-ல் நேரடியாக இயக்குவது எப்படி? (SQLite Quick Mode)
 
 ```bash
 cd ~/django-rest-api
