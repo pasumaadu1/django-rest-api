@@ -1,17 +1,23 @@
-# Django REST API (Ubuntu WSL + GitHub Actions CI)
+# Django REST API — Full Production Concepts Lab (Ubuntu WSL + GitHub Actions CI)
 
-Django மற்றும் Django REST Framework (DRF) கொண்டு உருவாக்கப்பட்ட எளிய, முழுமையான **Task Manager REST API** திட்டம்.
+Django மற்றும் Django REST Framework (DRF) கொண்டு உருவாக்கப்பட்ட **முழுமையான Production API சோதனைக் கூடம் (Interactive Hands-On Lab)**.
 
-## API Endpoints
+## இதில் நீங்கள் நேரடியாக அனுபவித்துச் சோதிக்கக்கூடிய 12 API கருத்துகள்
 
-| Method | Endpoint | விளக்கம் |
-| --- | --- | --- |
-| `GET` | `/api/health/` | சேவை நலன் சரிபார்ப்பு (Health Check) |
-| `GET` | `/api/tasks/` | அனைத்து பணிகளின் பட்டியல் (`?status=todo&priority=high` வடிகட்டல் ஆதரவு) |
-| `POST` | `/api/tasks/` | புதிய பணி உருவாக்குதல் |
-| `GET` | `/api/tasks/{id}/` | குறிப்பிட்ட பணியின் விவரம் |
-| `PUT` / `PATCH` | `/api/tasks/{id}/` | பணியைப் புதுப்பித்தல் |
-| `DELETE` | `/api/tasks/{id}/` | பணியை நீக்குதல் |
+| # | கருத்து (Concept) | Endpoint | எதைக் கவனிக்க வேண்டும் (Observe) |
+| --- | --- | --- | --- |
+| 1 | **Core REST, Headers & Status Codes** | `GET /api/v1/health/` & `/api/tasks/` | `200`, `201`, `204`, `X-Request-ID`, `X-Response-Time-Ms` |
+| 2 | **Rate Limiting** | `GET /api/v1/rate-limited/` | முதல் 5 requests → `200 OK`; 6-வது request → `429 Too Many Requests` |
+| 3 | **Auth & Authorization** | `POST /api/v1/auth/demo-tokens/`, `/profile/`, `/admin-only/` | Token இல்லை → `401`; சாதாரண பயனர் → `403`; Admin → `200` |
+| 4 | **Concurrency (Race Condition vs Locking)** | `/api/v1/tickets/{id}/book-unsafe/`, `book-pessimistic/`, `book-optimistic/` | Unsafe-ல் double-booking; Pessimistic/Optimistic-ல் `409 Conflict` |
+| 5 | **Idempotency** | `POST /api/v1/payments/` + `Idempotency-Key` header | முதல் முறை `201` (`Replayed: false`); மீண்டும் அதே key → `200` (`Replayed: true`), நகல் இல்லை |
+| 6 | **Pagination, Filtering & Sorting** | `GET /api/v1/tasks/?page=1&limit=5&status=done&sort=title` | பக்கப் பிரிப்பு, வடிகட்டல், வரிசைப்படுத்தல், இல்லாத filter → `[]` |
+| 7 | **API Versioning** | `GET /api/v1/tasks/` vs `GET /api/v2/tasks/` | v1 பழைய வடிவம் பாதிக்கப்படாமல் v2 புதிய fields (`api_version`, `is_completed`, `summary`) |
+| 8 | **Caching & Latency** | `GET /api/v1/cached-stats/` | 1-வது request → `X-Cache: MISS` (~250ms); 2-வது → `X-Cache: HIT` (~2ms) |
+| 9 | **Timeouts & Circuit Breaker** | `/api/v1/resilience/slow/?delay=2`, `/unstable/?fail=true` | 3 தொடர் `502` தோல்விகளுக்குப் பிறகு Circuit `OPEN` → உடனடி `503` |
+| 10 | **Security, Input Validation & CORS** | `POST /api/v1/security/validate/` + `Origin` header | தவறான email/age, XSS, SQLi → `400 Bad Request`; அனுமதிக்கப்படாத CORS தடுப்பு |
+| 11 | **Observability & Metrics** | `GET /api/v1/metrics/` | Total requests, `2xx`/`4xx`/`5xx`, average latency, trace logs |
+| 12 | **Webhooks (Event-Driven)** | `/api/v1/webhooks/subscribe/`, `/events/` | Payment வெற்றியடைந்தவுடன் HMAC signature-உடன் தானியங்கி Webhook நிகழ்வு |
 
 ## Ubuntu WSL-ல் இயக்குவது எப்படி?
 
@@ -19,28 +25,17 @@ Django மற்றும் Django REST Framework (DRF) கொண்டு உ�
 cd ~/django-rest-api
 source ~/.venvs/django-rest-api/bin/activate
 python manage.py migrate
-python manage.py runserver 0.0.0.0:8000
+python manage.py runserver 0.0.0.0:8001
 ```
 
-பின்னர் உலாவி அல்லது `curl` வழியாகச் சோதிக்கலாம்:
+### அனைத்து 12 கருத்துகளையும் ஒரே கட்டளையில் நேரடியாகச் சோதிக்க:
 
 ```bash
-# Health check
-curl http://127.0.0.1:8000/api/health/
-
-# புதிய பணி உருவாக்க
-curl -X POST http://127.0.0.1:8000/api/tasks/ \
-  -H "Content-Type: application/json" \
-  -d '{"title": "Learn Django DRF", "priority": "high"}'
-
-# அனைத்து பணிகளையும் பார்க்க
-curl http://127.0.0.1:8000/api/tasks/
+python3 scripts/experience_all_concepts.py http://127.0.0.1:8001
 ```
 
-## சோதனைகளை இயக்குதல் (Automated Tests)
+### தானியங்கி சோதனைகள் (Unit + API Tests)
 
 ```bash
 python manage.py test -v 2
 ```
-
-ஒவ்வொரு `git push` மற்றும் Pull Request-லும் `.github/workflows/ci.yml` வழியாக GitHub Actions தானாகவே அனைத்து சோதனைகளையும் இயக்கி சரிபார்க்கும்.

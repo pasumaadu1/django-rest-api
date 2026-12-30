@@ -1,27 +1,30 @@
 """
-Django REST API திட்டத்திற்கான மைய அமைப்புகள் (Project Settings).
+Django REST API Lab திட்டத்திற்கான மைய அமைப்புகள் (Project Settings).
+Rate Limiting, Token Auth, Caching, Pagination, CORS & Observability உள்ளடக்கியது.
 """
 import os
 from pathlib import Path
 
-# திட்டத்தின் அடிப்படை கோப்புறை (Base Directory)
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# பாதுகாப்பு விசை (Production-ல் environment variable வழியாக வழங்கவும்)
 SECRET_KEY = os.environ.get(
     "DJANGO_SECRET_KEY",
     "django-insecure-local-dev-key-change-in-production",
 )
 
-# உள்ளூர் மேம்பாட்டிற்கான Debug நிலை
 DEBUG = os.environ.get("DJANGO_DEBUG", "True").lower() == "true"
 
-# அனுமதிக்கப்பட்ட Host-கள் (WSL & localhost அணுகலுக்காக)
 ALLOWED_HOSTS = os.environ.get(
-    "DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,0.0.0.0"
+    "DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,0.0.0.0,testserver"
 ).split(",")
 
-# நிறுவப்பட்ட Django மற்றும் மூன்றாம் தரப்பு செயலிகள்
+# அனுமதிக்கப்பட்ட CORS Origin-கள் (மற்ற Origin-களுக்கு CORS header வராது)
+CORS_ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+]
+
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
@@ -29,13 +32,18 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
-    # Django REST Framework
+    # Django REST Framework & Token Authentication
     "rest_framework",
-    # நமது Task API செயலி
+    "rest_framework.authtoken",
+    # நமது API செயலி
     "tasks",
 ]
 
 MIDDLEWARE = [
+    # Observability (X-Request-ID, X-Response-Time-Ms, Live Metrics)
+    "tasks.middleware.ObservabilityMiddleware",
+    # CORS பாதுகாப்பு Middleware
+    "tasks.middleware.SimpleCORSMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -65,11 +73,20 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "config.wsgi.application"
 
-# தரவுத்தள அமைப்பு (இயல்பாக SQLite; எளிதாக PostgreSQL-க்கு மாற்றலாம்)
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
         "NAME": BASE_DIR / "db.sqlite3",
+        # Concurrency சோதனைகளின்போது SQLite lock காத்திருப்பு நேரம் (வினாடிகள்)
+        "OPTIONS": {"timeout": 20},
+    }
+}
+
+# தற்காலிக நினைவக Cache (Caching & Rate Limiting-க்காக)
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "django-rest-api-lab-cache",
     }
 }
 
@@ -88,13 +105,43 @@ USE_TZ = True
 STATIC_URL = "static/"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# Django REST Framework அமைப்புகள்
+# Django REST Framework அமைப்புகள் (Auth, Rate Limiting, Pagination)
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": [
         "rest_framework.renderers.JSONRenderer",
         "rest_framework.renderers.BrowsableAPIRenderer",
     ],
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "rest_framework.authentication.TokenAuthentication",
+        "rest_framework.authentication.SessionAuthentication",
+    ],
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.AllowAny",
     ],
+    # Rate Limiting (Throttling) வரம்புகள்
+    "DEFAULT_THROTTLE_CLASSES": [
+        "rest_framework.throttling.ScopedRateThrottle",
+    ],
+    "DEFAULT_THROTTLE_RATES": {
+        # சோதனைக்காக நிமிடத்திற்கு 5 கோரிக்கைகள் மட்டுமே அனுமதி (6-வது request → 429)
+        "demo_strict": "5/min",
+    },
+}
+
+# Structured Logging அமைப்பு
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+        },
+    },
+    "loggers": {
+        "api.observability": {
+            "handlers": ["console"],
+            "level": "INFO",
+            "propagate": False,
+        },
+    },
 }

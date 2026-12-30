@@ -1,14 +1,93 @@
-"""tasks செயலிக்கான API URL ரூட்டிங்."""
+"""API URL ரூட்டிங் (Legacy /api/, Versioned /api/v1/ மற்றும் /api/v2/)."""
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
-from .views import TaskViewSet, health_check
+from .views import (
+    RateLimitedDemoView,
+    TaskV1ViewSet,
+    TaskV2ViewSet,
+    TaskViewSet,
+    api_metrics,
+    auth_admin_only,
+    auth_profile,
+    book_ticket_optimistic,
+    book_ticket_pessimistic,
+    book_ticket_unsafe,
+    cached_stats,
+    clear_cached_stats,
+    demo_auth_tokens,
+    health_check,
+    payments_view,
+    reset_circuit_breaker,
+    security_validate_demo,
+    slow_endpoint,
+    ticket_event_detail,
+    ticket_events,
+    unstable_circuit_endpoint,
+    webhook_events,
+    webhook_receiver,
+    webhook_subscriptions,
+)
 
-# DefaultRouter தானாகவே CRUD URL-களை (/tasks/ மற்றும் /tasks/{id}/) உருவாக்கும்
-router = DefaultRouter()
-router.register(r"tasks", TaskViewSet, basename="task")
+# Legacy router (/api/tasks/)
+legacy_router = DefaultRouter()
+legacy_router.register(r"tasks", TaskViewSet, basename="task")
+
+# API v1 router (/api/v1/tasks/) — Paginated + Filtering + Sorting
+v1_router = DefaultRouter()
+v1_router.register(r"tasks", TaskV1ViewSet, basename="v1-task")
+
+# API v2 router (/api/v2/tasks/) — Enhanced v2 Schema
+v2_router = DefaultRouter()
+v2_router.register(r"tasks", TaskV2ViewSet, basename="v2-task")
 
 urlpatterns = [
+    # Legacy endpoints
     path("health/", health_check, name="health-check"),
-    path("", include(router.urls)),
+    path("", include(legacy_router.urls)),
+
+    # API v1 endpoints (அனைத்து Production API கருத்துகளும் இங்கே!)
+    path("v1/health/", health_check, name="v1-health-check"),
+    path("v1/", include(v1_router.urls)),
+
+    # Rate Limiting
+    path("v1/rate-limited/", RateLimitedDemoView.as_view(), name="v1-rate-limited"),
+
+    # Authentication & Authorization
+    path("v1/auth/demo-tokens/", demo_auth_tokens, name="v1-demo-tokens"),
+    path("v1/auth/profile/", auth_profile, name="v1-auth-profile"),
+    path("v1/auth/admin-only/", auth_admin_only, name="v1-auth-admin-only"),
+
+    # Concurrency & Race Conditions (Ticket Booking)
+    path("v1/tickets/", ticket_events, name="v1-tickets"),
+    path("v1/tickets/<int:pk>/", ticket_event_detail, name="v1-ticket-detail"),
+    path("v1/tickets/<int:pk>/book-unsafe/", book_ticket_unsafe, name="v1-book-unsafe"),
+    path("v1/tickets/<int:pk>/book-pessimistic/", book_ticket_pessimistic, name="v1-book-pessimistic"),
+    path("v1/tickets/<int:pk>/book-optimistic/", book_ticket_optimistic, name="v1-book-optimistic"),
+
+    # Idempotency (Payments)
+    path("v1/payments/", payments_view, name="v1-payments"),
+
+    # Caching & Latency
+    path("v1/cached-stats/", cached_stats, name="v1-cached-stats"),
+    path("v1/cached-stats/clear/", clear_cached_stats, name="v1-cached-stats-clear"),
+
+    # Timeouts, Retries & Circuit Breaker
+    path("v1/resilience/slow/", slow_endpoint, name="v1-resilience-slow"),
+    path("v1/resilience/unstable/", unstable_circuit_endpoint, name="v1-resilience-unstable"),
+    path("v1/resilience/reset/", reset_circuit_breaker, name="v1-resilience-reset"),
+
+    # Security & Input Validation
+    path("v1/security/validate/", security_validate_demo, name="v1-security-validate"),
+
+    # Observability / Live Metrics
+    path("v1/metrics/", api_metrics, name="v1-metrics"),
+
+    # Webhooks
+    path("v1/webhooks/subscribe/", webhook_subscriptions, name="v1-webhooks-subscribe"),
+    path("v1/webhooks/receiver/", webhook_receiver, name="v1-webhooks-receiver"),
+    path("v1/webhooks/events/", webhook_events, name="v1-webhooks-events"),
+
+    # API v2 endpoints (API Versioning)
+    path("v2/", include(v2_router.urls)),
 ]

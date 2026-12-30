@@ -1,24 +1,28 @@
-"""Django REST API-க்கான தானியங்கி சோதனைகள் (Automated API Tests)."""
+"""
+அனைத்து 12+ Production API கருத்துகளையும் சரிபார்க்கும் தானியங்கி சோதனைகள்:
+- CRUD, Health Check, Headers, Status Codes
+- Rate Limiting (429 Too Many Requests)
+- Authentication (401) & Authorization (403)
+- Concurrency (Pessimistic & Optimistic Locking -> 409 Conflict)
+- Idempotency (Idempotency-Key -> Replay without duplicate)
+- Pagination, Filtering, Sorting & Versioning (v1 vs v2)
+- Caching (X-Cache: MISS -> HIT)
+- Circuit Breaker (CLOSED -> OPEN -> 503)
+- Security, Input Validation (400), XSS/SQLi & CORS
+- Observability (X-Request-ID, X-Response-Time-Ms, Metrics)
+- Webhooks (Event-driven delivery on Payment)
+"""
+from django.core.cache import cache
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from .models import Task
+from .models import Booking, Payment, Task, TicketEvent, WebhookEventLog
+from .views import _circuit_breaker
 
 
-class HealthCheckAPITest(APITestCase):
-    """Health check endpoint சரியாக இயங்குகிறதா எனச் சோதிக்கும்."""
-
-    def test_health_check_returns_ok(self):
-        url = reverse("health-check")
-        response = self.client.get(url)
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data["status"], "ok")
-        self.assertEqual(response.data["service"], "django-rest-api")
-
-
-class TaskAPITest(APITestCase):
-    """Task CRUD endpoint-கள் அனைத்தையும் சோதிக்கும்."""
+class HealthAndCoreAPITest(APITestCase):
+    """Health check, Observability headers & CRUD சோதனைகள்."""
 
     def setUp(self):
         self.list_url = reverse("task-list")
@@ -30,58 +34,247 @@ class TaskAPITest(APITestCase):
         )
         self.detail_url = reverse("task-detail", args=[self.task.id])
 
-    def test_list_tasks(self):
-        """அனைத்து பணிகளையும் பட்டியலிடும் சோதனை."""
-        response = self.client.get(self.list_url)
+    def test_health_check_and_observability_headers(self):
+        response = self.client.get(reverse("health-check"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
-        self.assertEqual(response.data[0]["title"], "Setup Ubuntu WSL")
+        self.assertEqual(response.data["status"], "ok")
+        self.assertIn("X-Request-ID", response)
+        self.assertIn("X-Response-Time-Ms", response)
 
-    def test_create_task(self):
-        """புதிய பணி உருவாக்கும் சோதனை."""
-        payload = {
-            "title": "Configure GitHub Actions",
-            "description": "Automate Django tests on push",
-            "status": "todo",
-            "priority": "high",
-        }
-        response = self.client.post(self.list_url, payload, format="json")
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(Task.objects.count(), 2)
-        self.assertEqual(response.data["title"], payload["title"])
-
-    def test_retrieve_task(self):
-        """ஒரு குறிப்பிட்ட பணியின் விவரத்தைப் பெறும் சோதனை."""
-        response = self.client.get(self.detail_url)
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data["id"], self.task.id)
-
-    def test_partial_update_task(self):
-        """பணியின் நிலையை (status) PATCH வழியாக புதுப்பிக்கும் சோதனை."""
-        response = self.client.patch(
-            self.detail_url, {"status": "done"}, format="json"
+    def test_task_crud(self):
+        # Create
+        res = self.client.post(
+            self.list_url,
+            {"title": "Learn Rate Limiting", "priority": "high"},
+            format="json",
         )
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.task.refresh_from_db()
-        self.assertEqual(self.task.status, Task.STATUS_DONE)
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        # Retrieve
+        res = self.client.get(self.detail_url)
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        # Patch
+        res = self.client.patch(self.detail_url, {"status": "done"}, format="json")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        # Delete
+        res = self.client.delete(self.detail_url)
+        self.assertEqual(res.status_code, status.HTTP_204_NO_CONTENT)
 
-    def test_delete_task(self):
-        """பணியை நீக்கும் சோதனை."""
-        response = self.client.delete(self.detail_url)
-        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
-        self.assertEqual(Task.objects.count(), 0)
 
-    def test_filter_tasks_by_status(self):
-        """status query parameter கொண்டு வடிகட்டும் சோதனை."""
-        Task.objects.create(title="Done task", status=Task.STATUS_DONE)
-        response = self.client.get(f"{self.list_url}?status=done")
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
-        self.assertEqual(response.data[0]["title"], "Done task")
+class RateLimitingAPITest(APITestCase):
+    """Rate Limiting: முதல் 5 requests -> 200 OK, 6-வது request -> 429 Too Many Requests."""
 
-    def test_create_task_rejects_blank_title(self):
-        """காலியான தலைப்பை நிராகரிக்கும் சோதனை."""
-        response = self.client.post(
-            self.list_url, {"title": "   "}, format="json"
+    def setUp(self):
+        cache.clear()
+
+    def test_rate_limit_blocks_after_five_requests(self):
+        url = reverse("v1-rate-limited")
+        for i in range(5):
+            res = self.client.get(url)
+            self.assertEqual(res.status_code, status.HTTP_200_OK, f"Request {i+1} failed")
+
+        # 6-வது request தடுக்கப்பட வேண்டும்!
+        blocked = self.client.get(url)
+        self.assertEqual(blocked.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+
+class AuthAndAuthorizationAPITest(APITestCase):
+    """Authentication (401) & Authorization (403 vs 200) சோதனைகள்."""
+
+    def test_auth_401_and_403_and_200(self):
+        # 1. Token இல்லாமல் -> 401 Unauthorized
+        res = self.client.get(reverse("v1-auth-profile"))
+        self.assertEqual(res.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        # Demo tokens பெறுதல்
+        tokens = self.client.post(reverse("v1-demo-tokens")).data
+        user_token = tokens["normal_user"]["token"]
+        admin_token = tokens["admin_user"]["token"]
+
+        # 2. Normal user token -> profile OK (200), admin-only -> 403 Forbidden
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {user_token}")
+        self.assertEqual(
+            self.client.get(reverse("v1-auth-profile")).status_code, status.HTTP_200_OK
         )
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            self.client.get(reverse("v1-auth-admin-only")).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # 3. Admin token -> admin-only OK (200)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {admin_token}")
+        self.assertEqual(
+            self.client.get(reverse("v1-auth-admin-only")).status_code,
+            status.HTTP_200_OK,
+        )
+
+
+class ConcurrencyLockingAPITest(APITestCase):
+    """Pessimistic & Optimistic Locking டிக்கெட் முன்பதிவு சோதனைகள்."""
+
+    def test_pessimistic_locking_prevents_overbooking(self):
+        event = TicketEvent.objects.create(
+            name="Concert Last Seat", total_seats=1, available_seats=1
+        )
+        url = reverse("v1-book-pessimistic", args=[event.id])
+
+        first = self.client.post(url, {"customer_name": "Arun"}, format="json")
+        second = self.client.post(url, {"customer_name": "Bala"}, format="json")
+
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(second.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(Booking.objects.filter(event=event).count(), 1)
+
+    def test_optimistic_locking_detects_stale_version(self):
+        event = TicketEvent.objects.create(
+            name="IPL Final", total_seats=2, available_seats=2
+        )
+        url = reverse("v1-book-optimistic", args=[event.id])
+
+        # இருவரும் version=1 எனப் படித்துவிட்டு முன்பதிவு செய்கிறார்கள்
+        first = self.client.post(
+            url, {"customer_name": "User1", "version": 1}, format="json"
+        )
+        stale_second = self.client.post(
+            url, {"customer_name": "User2", "version": 1}, format="json"
+        )
+
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(stale_second.status_code, status.HTTP_409_CONFLICT)
+
+
+class IdempotencyAndWebhookAPITest(APITestCase):
+    """Idempotency-Key & Webhook event delivery சோதனைகள்."""
+
+    def test_idempotent_payment_and_webhook_trigger(self):
+        # Webhook subscribe செய்தல்
+        self.client.post(
+            reverse("v1-webhooks-subscribe"),
+            {
+                "target_url": "http://127.0.0.1:8001/api/v1/webhooks/receiver/",
+                "event_type": "payment.succeeded",
+            },
+            format="json",
+        )
+
+        url = reverse("v1-payments")
+        payload = {"customer_email": "buyer@example.com", "amount": "499.00", "currency": "INR"}
+
+        # முதல் கோரிக்கை -> 201 Created, Replayed=false
+        first = self.client.post(
+            url, payload, format="json", HTTP_IDEMPOTENCY_KEY="pay-order-001"
+        )
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(first["X-Idempotency-Replayed"], "false")
+
+        # அதே Key மீண்டும் -> 200 OK, Replayed=true, நகல் பதிவு உருவாகக் கூடாது
+        second = self.client.post(
+            url, payload, format="json", HTTP_IDEMPOTENCY_KEY="pay-order-001"
+        )
+        self.assertEqual(second.status_code, status.HTTP_200_OK)
+        self.assertEqual(second["X-Idempotency-Replayed"], "true")
+        self.assertEqual(first.data["id"], second.data["id"])
+        self.assertEqual(Payment.objects.count(), 1)
+
+        # Webhook ஒரே ஒரு முறை மட்டுமே அனுப்பப்பட்டிருக்க வேண்டும்
+        self.assertEqual(WebhookEventLog.objects.count(), 1)
+
+
+class PaginationFilteringSortingVersioningAPITest(APITestCase):
+    """Pagination, Filtering, Sorting & API Versioning (v1 vs v2) சோதனைகள்."""
+
+    def setUp(self):
+        for i in range(1, 8):
+            Task.objects.create(
+                title=f"Task {i:02d}",
+                status=Task.STATUS_DONE if i % 2 == 0 else Task.STATUS_TODO,
+                priority=Task.PRIORITY_HIGH if i <= 3 else Task.PRIORITY_LOW,
+            )
+
+    def test_pagination_filtering_and_sorting(self):
+        # Page 1, limit 3
+        p1 = self.client.get("/api/v1/tasks/?page=1&limit=3&sort=title")
+        self.assertEqual(p1.status_code, status.HTTP_200_OK)
+        self.assertEqual(p1.data["count"], 7)
+        self.assertEqual(len(p1.data["results"]), 3)
+        self.assertEqual(p1.data["results"][0]["title"], "Task 01")
+
+        # Filtering: status=done
+        filtered = self.client.get("/api/v1/tasks/?status=done")
+        self.assertTrue(all(t["status"] == "done" for t in filtered.data["results"]))
+
+        # இல்லாத filter -> error வராமல் காலியான பட்டியல் []
+        empty = self.client.get("/api/v1/tasks/?status=nonexistent")
+        self.assertEqual(empty.status_code, status.HTTP_200_OK)
+        self.assertEqual(empty.data["results"], [])
+
+    def test_api_versioning_v1_vs_v2(self):
+        v1 = self.client.get("/api/v1/tasks/").data["results"][0]
+        v2 = self.client.get("/api/v2/tasks/").data["results"][0]
+
+        self.assertNotIn("api_version", v1)
+        self.assertEqual(v2["api_version"], "v2")
+        self.assertIn("is_completed", v2)
+        self.assertIn("summary", v2)
+
+
+class CachingResilienceSecurityAPITest(APITestCase):
+    """Caching, Circuit Breaker, Security Input Validation, CORS & Metrics சோதனைகள்."""
+
+    def setUp(self):
+        cache.clear()
+        _circuit_breaker.reset()
+
+    def test_caching_miss_then_hit(self):
+        url = reverse("v1-cached-stats")
+        first = self.client.get(url)
+        second = self.client.get(url)
+
+        self.assertEqual(first["X-Cache"], "MISS")
+        self.assertEqual(second["X-Cache"], "HIT")
+
+    def test_circuit_breaker_opens_after_three_failures(self):
+        url = reverse("v1-resilience-unstable")
+        for _ in range(3):
+            res = self.client.get(f"{url}?fail=true")
+            self.assertEqual(res.status_code, status.HTTP_502_BAD_GATEWAY)
+
+        # 4-வது கோரிக்கை -> Circuit OPEN -> 503 Service Unavailable
+        tripped = self.client.get(f"{url}?fail=false")
+        self.assertEqual(tripped.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(tripped.data["circuit_state"], "OPEN")
+
+    def test_security_input_validation_and_cors(self):
+        url = reverse("v1-security-validate")
+        # தவறான email & age type
+        bad = self.client.post(
+            url, {"name": "Kava", "email": "abc123", "age": "twenty"}, format="json"
+        )
+        self.assertEqual(bad.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # XSS & SQLi தடுப்பு
+        xss = self.client.post(
+            url,
+            {"name": "<script>alert(1)</script>", "email": "a@b.com", "age": 25},
+            format="json",
+        )
+        self.assertEqual(xss.status_code, status.HTTP_400_BAD_REQUEST)
+
+        sqli = self.client.post(
+            url,
+            {"name": "' OR '1'='1", "email": "a@b.com", "age": 25},
+            format="json",
+        )
+        self.assertEqual(sqli.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # CORS அனுமதிக்கப்பட்ட vs அனுமதிக்கப்படாத origin
+        allowed = self.client.get(reverse("health-check"), HTTP_ORIGIN="http://localhost:5173")
+        self.assertEqual(allowed["Access-Control-Allow-Origin"], "http://localhost:5173")
+
+        blocked = self.client.get(reverse("health-check"), HTTP_ORIGIN="http://evil-site.com")
+        self.assertNotIn("Access-Control-Allow-Origin", blocked)
+
+    def test_metrics_endpoint(self):
+        self.client.get(reverse("health-check"))
+        metrics = self.client.get(reverse("v1-metrics"))
+        self.assertEqual(metrics.status_code, status.HTTP_200_OK)
+        self.assertGreaterEqual(metrics.data["total_requests"], 1)

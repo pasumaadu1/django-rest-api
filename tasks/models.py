@@ -1,4 +1,10 @@
-"""Task தரவுத்தள மாதிரி (Database Model)."""
+"""
+தரவுத்தள மாதிரிகள் (Database Models):
+- Task: CRUD, Pagination, Filtering, Sorting, Versioning
+- TicketEvent & Booking: Concurrency (Pessimistic & Optimistic Locking)
+- Payment: Idempotency (Idempotency-Key)
+- WebhookSubscription & WebhookEventLog: Event-driven Webhooks
+"""
 from django.db import models
 
 
@@ -25,24 +31,80 @@ class Task(models.Model):
         (PRIORITY_HIGH, "High"),
     ]
 
-    # பணியின் தலைப்பு (கட்டாயம்)
     title = models.CharField(max_length=200)
-    # பணியின் விரிவான விளக்கம் (விருப்பத்திற்குரியது)
     description = models.TextField(blank=True, default="")
-    # பணியின் தற்போதைய நிலை
     status = models.CharField(
         max_length=20, choices=STATUS_CHOICES, default=STATUS_TODO
     )
-    # பணியின் முன்னுரிமை
     priority = models.CharField(
         max_length=10, choices=PRIORITY_CHOICES, default=PRIORITY_MEDIUM
     )
-    # உருவாக்கப்பட்ட மற்றும் புதுப்பிக்கப்பட்ட நேரம்
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        ordering = ["-created_at"]
+        ordering = ["-created_at", "-id"]
 
     def __str__(self) -> str:
         return f"{self.title} ({self.status})"
+
+
+class TicketEvent(models.Model):
+    """Concurrency & Race Condition சோதனைக்கான டிக்கெட் நிகழ்வு மாதிரி."""
+
+    name = models.CharField(max_length=150)
+    total_seats = models.PositiveIntegerField(default=1)
+    available_seats = models.PositiveIntegerField(default=1)
+    # Optimistic Locking-க்கான Version எண்
+    version = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self) -> str:
+        return f"{self.name} (seats={self.available_seats}, v={self.version})"
+
+
+class Booking(models.Model):
+    """முன்பதிவு செய்யப்பட்ட டிக்கெட் பதிவு."""
+
+    event = models.ForeignKey(
+        TicketEvent, on_delete=models.CASCADE, related_name="bookings"
+    )
+    customer_name = models.CharField(max_length=100)
+    locking_mode = models.CharField(max_length=30, default="pessimistic")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class Payment(models.Model):
+    """Idempotency (Idempotency-Key) சோதனைக்கான கட்டண மாதிரி."""
+
+    idempotency_key = models.CharField(max_length=120, unique=True)
+    customer_email = models.EmailField()
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    currency = models.CharField(max_length=10, default="INR")
+    status = models.CharField(max_length=20, default="succeeded")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self) -> str:
+        return f"Payment #{self.id} ({self.amount} {self.currency})"
+
+
+class WebhookSubscription(models.Model):
+    """Webhook அறிவிப்புகளைப் பெறும் URL பதிவு."""
+
+    target_url = models.URLField()
+    secret = models.CharField(max_length=100, default="demo-webhook-secret")
+    event_type = models.CharField(max_length=50, default="payment.succeeded")
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class WebhookEventLog(models.Model):
+    """Webhook வழியாக அனுப்பப்பட்ட மற்றும் பெறப்பட்ட நிகழ்வுகளின் பதிவு."""
+
+    event_type = models.CharField(max_length=50)
+    target_url = models.URLField()
+    payload = models.JSONField()
+    signature = models.CharField(max_length=128)
+    delivered = models.BooleanField(default=False)
+    response_status = models.IntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
