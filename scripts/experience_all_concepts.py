@@ -240,7 +240,33 @@ def main():
         else:
             print(f"  Sliding Req #{i}: HTTP {c} ❌ BLOCKED (Retry-After={h.get('Retry-After')}s)")
 
-    print("\n🎉 அனைத்து 17 Production API கருத்துகளையும் நேரடியாகச் சோதித்து முடித்துவிட்டீர்கள்!")
+    # 16. Distributed Tracing (OpenTelemetry W3C traceparent)
+    section(16, "Distributed Tracing (OpenTelemetry W3C traceparent & Child Spans)")
+    upstream_trace = "4bf92f3577b34da6a3ce929d0e0e4736"
+    c_tr, h_tr, b_tr, _ = call_api(
+        "GET",
+        "/api/v1/tracing/demo/",
+        headers={"traceparent": f"00-{upstream_trace}-00f067aa0ba902b7-01"},
+    )
+    print(f"  Incoming Trace ID: {upstream_trace}")
+    print(f"  Response traceparent: {h_tr.get('traceparent')} ✅ | Child Spans: {[s['name'] for s in b_tr['child_spans']]}")
+
+    # 17. Centralized Exception Handling
+    section(17, "Centralized Exception Handling (400 / 404 / 500 Unified JSON, No Traceback Leak)")
+    for err_t in ("validation", "not_found", "unhandled"):
+        c_e, _, b_e, _ = call_api("GET", f"/api/v1/errors/trigger/?type={err_t}")
+        err = b_e.get("error", {})
+        print(f"  ?type={err_t:<10} -> HTTP {c_e} | code={err.get('code')} | trace_id={err.get('trace_id')} ✅")
+
+    # 18. Automated DB Query Profiling (N+1 vs Optimized)
+    section(18, "Automated DB Query Profiling (N+1 Problem vs prefetch_related Optimization)")
+    _, h_bad, b_bad, _ = call_api("GET", "/api/v1/profiling/n-plus-one/?mode=bad")
+    _, h_opt, b_opt, _ = call_api("GET", "/api/v1/profiling/n-plus-one/?mode=optimized")
+    print(f"  [BAD - N+1]       SQL Queries={b_bad['sql_query_count']} (Warning={b_bad['n_plus_one_warning']}) | Header X-DB-Query-Count={h_bad.get('X-DB-Query-Count')}")
+    print(f"  [OPTIMIZED]       SQL Queries={b_opt['sql_query_count']} (Warning={b_opt['n_plus_one_warning']}) ⚡ | Header X-DB-Query-Count={h_opt.get('X-DB-Query-Count')}")
+
+    print("\n🎉 அனைத்து 22 Production API கருத்துகளையும் நேரடியாகச் சோதித்து முடித்துவிட்டீர்கள்!")
+    print("   Contract Testing & DAST Security Scan இயக்க: python3 scripts/run_contract_and_dast_tests.py")
 
 
 if __name__ == "__main__":

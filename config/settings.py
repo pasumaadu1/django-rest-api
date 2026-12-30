@@ -172,6 +172,8 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "demo_strict": "5/min",
     },
+    # Centralized Exception Handling (அனைத்து பிழைகளுக்கும் ஒரே சீரான JSON வடிவம்)
+    "EXCEPTION_HANDLER": "tasks.exceptions.centralized_exception_handler",
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 }
 

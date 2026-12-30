@@ -351,3 +351,64 @@ class AdvancedProductionConceptsAPITest(APITestCase):
 
         self.assertEqual(job.status, AsyncJob.STATUS_COMPLETED)
         self.assertEqual(result["executor"], "celery_worker")
+
+
+class EnterpriseObservabilityAndSecurityAPITest(APITestCase):
+    """
+    கூடுதல் 5 Enterprise API கருத்துகளுக்கான சோதனைகள்:
+    - Distributed Tracing (OpenTelemetry W3C traceparent & Child Spans)
+    - Centralized Exception Handling (Unified Error Envelope, no 500 traceback leak)
+    - Automated DB Query Profiling (N+1 bad vs prefetch_related optimized)
+    - API Contract Testing (OpenAPI schema) & DAST Security Headers
+    """
+
+    def test_distributed_tracing_propagates_w3c_traceparent(self):
+        incoming_trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
+        incoming_parent = "00f067aa0ba902b7"
+        header = f"00-{incoming_trace_id}-{incoming_parent}-01"
+
+        res = self.client.get(reverse("v1-tracing-demo"), HTTP_TRACEPARENT=header)
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res["X-Trace-ID"], incoming_trace_id)
+        self.assertTrue(res["traceparent"].startswith(f"00-{incoming_trace_id}-"))
+        self.assertEqual(len(res.data["child_spans"]), 3)
+
+    def test_centralized_exception_handling_and_no_traceback_leak(self):
+        # 400 Validation error
+        r400 = self.client.get(f"{reverse('v1-errors-trigger')}?type=validation")
+        self.assertEqual(r400.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r400.data["error"]["code"], "VALIDATION_ERROR")
+        self.assertIsNotNone(r400.data["error"]["trace_id"])
+
+        # 404 Not found
+        r404 = self.client.get(f"{reverse('v1-errors-trigger')}?type=not_found")
+        self.assertEqual(r404.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(r404.data["error"]["code"], "NOT_FOUND")
+
+        # 500 Unhandled exception -> no Python traceback leaked!
+        r500 = self.client.get(f"{reverse('v1-errors-trigger')}?type=unhandled")
+        self.assertEqual(r500.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertEqual(r500.data["error"]["code"], "INTERNAL_SERVER_ERROR")
+        self.assertNotIn("Traceback", str(r500.content))
+
+    def test_automated_db_query_profiling_n_plus_one_vs_optimized(self):
+        bad = self.client.get(f"{reverse('v1-profiling-n-plus-one')}?mode=bad")
+        opt = self.client.get(f"{reverse('v1-profiling-n-plus-one')}?mode=optimized")
+
+        self.assertEqual(bad.status_code, status.HTTP_200_OK)
+        self.assertEqual(opt.status_code, status.HTTP_200_OK)
+        self.assertTrue(bad.data["n_plus_one_warning"])
+        self.assertFalse(opt.data["n_plus_one_warning"])
+        self.assertGreater(bad.data["sql_query_count"], opt.data["sql_query_count"])
+        self.assertIn("X-DB-Query-Count", opt)
+
+    def test_dast_security_headers_and_openapi_contract(self):
+        res = self.client.get(reverse("v1-health-check"))
+        self.assertEqual(res["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(res["X-Frame-Options"], "DENY")
+        self.assertIn("Referrer-Policy", res)
+
+        schema = self.client.get(f"{reverse('schema')}?format=json")
+        self.assertEqual(schema.status_code, status.HTTP_200_OK)
+        self.assertIn("/api/v1/tracing/demo/", schema.data["paths"])
+        self.assertIn("/api/v1/profiling/n-plus-one/", schema.data["paths"])

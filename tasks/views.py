@@ -15,6 +15,7 @@ import concurrent.futures
 import hashlib
 import hmac
 import json
+import secrets
 import threading
 import time
 from collections import deque
@@ -28,12 +29,18 @@ from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import api_view, permission_classes
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .middleware import get_metrics_snapshot
+from .middleware import (
+    _DBQueryProfiler,
+    get_metrics_snapshot,
+    get_recent_traces,
+    record_span,
+)
 from .models import (
     AsyncJob,
     Booking,
@@ -928,3 +935,124 @@ def reset_sliding_window(request):
     """Sliding Window கவுண்டரை மீட்டமைக்கும்."""
     _sliding_limiter.reset()
     return Response({"message": "Sliding Window Rate Limiter மீட்டமைக்கப்பட்டது ✅"})
+
+
+# ---------------------------------------------------------------------------
+# 15. Distributed Tracing (OpenTelemetry W3C traceparent & Child Spans)
+# ---------------------------------------------------------------------------
+
+
+@api_view(["GET"])
+def distributed_tracing_demo(request):
+    """
+    OpenTelemetry Distributed Tracing சோதனை:
+    ஒரே trace_id கீழ் பல மைக்ரோசர்வீஸ்/DB child span-களை உருவாக்கி
+    parent -> child தொடர்பையும் நேரத்தையும் காட்டும்.
+    """
+    trace_id = getattr(request, "trace_id", secrets.token_hex(16))
+    root_span_id = getattr(request, "span_id", secrets.token_hex(8))
+
+    child_spans = []
+    for name, delay_s, attrs in [
+        ("auth.verify_token", 0.005, {"component": "auth-service"}),
+        ("db.select_tasks", 0.010, {"db.system": "postgresql", "db.operation": "SELECT"}),
+        ("downstream.billing_call", 0.015, {"peer.service": "billing-api"}),
+    ]:
+        t0 = time.perf_counter()
+        time.sleep(delay_s)
+        dur = (time.perf_counter() - t0) * 1000
+        span = record_span(
+            trace_id=trace_id,
+            span_id=secrets.token_hex(8),
+            parent_span_id=root_span_id,
+            name=name,
+            duration_ms=dur,
+            attributes=attrs,
+        )
+        child_spans.append(span)
+
+    return Response(
+        {
+            "trace_id": trace_id,
+            "root_span_id": root_span_id,
+            "traceparent": f"00-{trace_id}-{root_span_id}-01",
+            "child_spans": child_spans,
+            "tip": "Incoming 'traceparent' header அனுப்பினால் அதே trace_id தொடரும்!",
+        }
+    )
+
+
+@api_view(["GET"])
+def recent_traces_view(request):
+    """சமீபத்திய OpenTelemetry Distributed Traces & Spans பட்டியல்."""
+    return Response({"spans": get_recent_traces(20)})
+
+
+# ---------------------------------------------------------------------------
+# 16. Centralized Exception Handling சோதனை
+# ---------------------------------------------------------------------------
+
+
+@api_view(["GET"])
+def trigger_error_demo(request):
+    """
+    ?type=validation | not_found | unhandled
+    அனைத்து பிழைகளும் ஒரே சீரான Centralized JSON வடிவத்தில் trace_id உடன் வரும்!
+    """
+    err_type = request.query_params.get("type", "validation")
+    if err_type == "not_found":
+        raise NotFound("தேடிய வளம் (Resource) கிடைக்கவில்லை.")
+    if err_type == "unhandled":
+        raise RuntimeError("Simulated internal bug — stack trace must NEVER leak to client!")
+    raise ValidationError({"field": ["தவறான உள்ளீடு (Sample Validation Error)."]})
+
+
+# ---------------------------------------------------------------------------
+# 17. Automated DB Query Profiling (N+1 Problem vs prefetch_related Optimization)
+# ---------------------------------------------------------------------------
+
+
+@api_view(["GET"])
+def db_query_profiling_demo(request):
+    """
+    ?mode=bad       -> N+1 Query பிரச்சனை (பல SQL queries -> n_plus_one_warning: true)
+    ?mode=optimized -> prefetch_related பயன்படுத்தி வெறும் 2 SQL queries மட்டுமே!
+    """
+    # சோதனைக்கு குறைந்தது 5 நிகழ்வுகள் இருப்பதை உறுதி செய்தல்
+    if TicketEvent.objects.count() < 5:
+        for i in range(1, 6):
+            ev = TicketEvent.objects.create(
+                name=f"Profiling Event #{i}", total_seats=10, available_seats=9
+            )
+            Booking.objects.create(event=ev, customer_name=f"Guest-{i}", locking_mode="pessimistic")
+
+    mode = request.query_params.get("mode", "bad")
+    profiler = _DBQueryProfiler()
+
+    with connection.execute_wrapper(profiler):
+        if mode == "optimized":
+            # ஒரே 2 SQL query-களில் அனைத்து நிகழ்வுகள் + முன்பதிவுகளையும் எடுக்கும்!
+            events = list(TicketEvent.objects.prefetch_related("bookings").all()[:5])
+            data = [
+                {"event": ev.name, "bookings": [b.customer_name for b in ev.bookings.all()]}
+                for ev in events
+            ]
+        else:
+            # N+1 பிரச்சனை: 1 query நிகழ்வுகளுக்கு + ஒவ்வொரு நிகழ்வுக்கும் தனித் தனி query!
+            events = list(TicketEvent.objects.all()[:5])
+            data = [
+                {"event": ev.name, "bookings": [b.customer_name for b in ev.bookings.all()]}
+                for ev in events
+            ]
+
+    q_count = len(profiler.queries)
+    return Response(
+        {
+            "mode": mode,
+            "sql_query_count": q_count,
+            "total_sql_ms": round(profiler.total_ms, 2),
+            "n_plus_one_warning": q_count > 3,
+            "events_sampled": len(data),
+            "tip": "?mode=bad vs ?mode=optimized ஒப்பிட்டு X-DB-Query-Count header-ஐப் பாருங்கள்!",
+        }
+    )

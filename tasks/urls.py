@@ -18,11 +18,14 @@ from .views import (
     cached_stats,
     clear_cached_stats,
     db_pool_status,
+    db_query_profiling_demo,
     demo_auth_tokens,
+    distributed_tracing_demo,
     enqueue_async_job,
     health_check,
     large_payload_compression,
     payments_view,
+    recent_traces_view,
     reset_circuit_breaker,
     reset_sliding_window,
     security_validate_demo,
@@ -30,6 +33,7 @@ from .views import (
     slow_endpoint,
     ticket_event_detail,
     ticket_events,
+    trigger_error_demo,
     unstable_circuit_endpoint,
     webhook_events,
     webhook_receiver,
@@ -105,8 +109,16 @@ urlpatterns = [
     path("v1/jobs/", async_job_list, name="v1-jobs-list"),
     path("v1/jobs/<int:pk>/", async_job_detail, name="v1-jobs-detail"),
 
-    # Database Connection Pooling Inspector
+    # Database Connection Pooling & Automated Query Profiling (N+1 vs Optimized)
     path("v1/db/pool-status/", db_pool_status, name="v1-db-pool-status"),
+    path("v1/profiling/n-plus-one/", db_query_profiling_demo, name="v1-profiling-n-plus-one"),
+
+    # Distributed Tracing (OpenTelemetry W3C traceparent)
+    path("v1/tracing/demo/", distributed_tracing_demo, name="v1-tracing-demo"),
+    path("v1/tracing/traces/", recent_traces_view, name="v1-tracing-traces"),
+
+    # Centralized Exception Handling Demo
+    path("v1/errors/trigger/", trigger_error_demo, name="v1-errors-trigger"),
 
     # API v2 endpoints (API Versioning)
     path("v2/", include(v2_router.urls)),

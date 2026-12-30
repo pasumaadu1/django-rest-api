@@ -23,6 +23,11 @@ Django மற்றும் Django REST Framework (DRF) கொண்டு உ�
 | 15 | **Async Task Queue (Celery-style)** | `POST /api/v1/jobs/enqueue/`, `GET /api/v1/jobs/{id}/` | உடனே `202 Accepted` பதில்; பின்னணி worker முடித்தபின் `completed` |
 | 16 | **DB Connection Pooling** | `GET /api/v1/db/pool-status/` | `CONN_MAX_AGE=60`, `CONN_HEALTH_CHECKS=True`, Connection மறுபயன்பாடு |
 | 17 | **Sliding Window Rate Limiting** | `GET /api/v1/rate-limited/sliding-window/` | 10 வினாடி rolling window-ல் 4 requests; 5-வது `429` + `Retry-After` |
+| 18 | **Distributed Tracing (OpenTelemetry)** | `GET /api/v1/tracing/demo/`, `/api/v1/tracing/traces/` | W3C `traceparent` தொடர்ச்சி + Parent-Child Spans பதிவு |
+| 19 | **Centralized Exception Handling** | `GET /api/v1/errors/trigger/?type=validation\|not_found\|unhandled` | அனைத்து பிழைகளும் ஒரே JSON வடிவம் (`code`, `trace_id`); 500 traceback கசியாது |
+| 20 | **Automated DB Query Profiling** | `GET /api/v1/profiling/n-plus-one/?mode=bad\|optimized` | `X-DB-Query-Count` மூலம் N+1 (6+ queries) vs `prefetch_related` (2 queries) |
+| 21 | **API Contract Testing** | `python3 scripts/run_contract_and_dast_tests.py` | OpenAPI 3.0 Schema & JSON Contract சரிபார்ப்பு (CI-ல் தானியங்கி) |
+| 22 | **Automated DAST Security Scan** | `python3 scripts/run_contract_and_dast_tests.py` | SQLi, XSS, Auth Bypass, CORS, Security Headers & 500 Leak சோதனை (CI-ல் தானியங்கி) |
 
 ## Docker Compose Production Stack (PostgreSQL 16 + Redis 7 + Celery + Gunicorn)
 
