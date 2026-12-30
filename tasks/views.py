@@ -720,9 +720,10 @@ def large_payload_compression(request):
 _job_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
 
 
-def _run_background_job(job_id: int, duration: float):
+def _run_background_job(job_id: int, duration: float, manage_connections: bool = True):
     """பின்னணியில் (Background Thread Worker) பெரிய வேலையைச் செய்து DB-ஐ புதுப்பிக்கும்."""
-    close_old_connections()
+    if manage_connections:
+        close_old_connections()
     try:
         job = AsyncJob.objects.get(pk=job_id)
         job.status = AsyncJob.STATUS_RUNNING
@@ -746,7 +747,8 @@ def _run_background_job(job_id: int, duration: float):
             completed_at=timezone.now(),
         )
     finally:
-        close_old_connections()
+        if manage_connections:
+            close_old_connections()
 
 
 @api_view(["POST"])
@@ -772,7 +774,7 @@ def enqueue_async_job(request):
     # சோதனை சூழலில் (sync=true) உடனே இயக்கலாம்;
     # CELERY_BROKER_URL இருந்தால் Redis + Celery Worker-க்கு அனுப்பும்; இல்லையேல் local ThreadPool!
     if request.data.get("sync") is True:
-        _run_background_job(job.id, duration)
+        _run_background_job(job.id, duration, manage_connections=False)
         job.refresh_from_db()
         queue_backend = "sync_test"
     elif settings.CELERY_BROKER_URL:
