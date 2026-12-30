@@ -1,0 +1,44 @@
+name: Django REST API CI
+
+# main branch-ல் push அல்லது Pull Request வரும்போது தானாக இயங்கும்
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  # GitHub Actions பக்கத்திலிருந்து கைமுறையாகவும் (manual) இயக்கலாம்
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Run Django REST API Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Repository code-ஐ பதிவிறக்கம் செய்தல்
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Python 3.12 நிறுவுதல்
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      # 3. தேவையான தொகுப்புகளை (Django + DRF) நிறுவுதல்
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # 4. Django அமைப்பு மற்றும் migration சரிபார்ப்பு
+      - name: Run Django system checks & migrations
+        run: |
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate
+
+      # 5. அனைத்து API தானியங்கி சோதனைகளையும் இயக்குதல்
+      - name: Run API test suite
+        run: python manage.py test -v 2
