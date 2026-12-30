@@ -11,15 +11,17 @@
 9. Observability / Live Metrics
 10. Webhooks (Event-Driven HMAC signed notifications)
 """
+import concurrent.futures
 import hashlib
 import hmac
 import json
 import threading
 import time
+from collections import deque
 
 from django.contrib.auth.models import User
 from django.core.cache import cache
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, close_old_connections, connection, transaction
 from django.db.models import F
 from django.utils import timezone
 from rest_framework import status, viewsets
@@ -32,6 +34,7 @@ from rest_framework.views import APIView
 
 from .middleware import get_metrics_snapshot
 from .models import (
+    AsyncJob,
     Booking,
     Payment,
     Task,
@@ -40,6 +43,7 @@ from .models import (
     WebhookSubscription,
 )
 from .serializers import (
+    AsyncJobSerializer,
     BookingSerializer,
     PaymentSerializer,
     TaskSerializer,
@@ -664,3 +668,245 @@ def webhook_events(request):
     """அனுப்பப்பட்ட அனைத்து Webhook நிகழ்வுகளின் வரலாறு."""
     logs = WebhookEventLog.objects.all().order_by("-id")[:20]
     return Response(WebhookEventLogSerializer(logs, many=True).data)
+
+
+# ---------------------------------------------------------------------------
+# 11. Payload Compression (GZip) — பெரிய JSON தரவைச் சுருக்கும் சோதனை
+# ---------------------------------------------------------------------------
+
+
+@api_view(["GET"])
+def large_payload_compression(request):
+    """
+    200 பதிவுகள் (~40KB JSON) திருப்பி அனுப்பும்.
+    'Accept-Encoding: gzip' அனுப்பும்போது GZipMiddleware இதை ~1.5KB-ஆக (95%+) சுருக்கும்!
+    """
+    items = [
+        {
+            "id": i,
+            "product": f"Enterprise Cloud Module #{i:03d}",
+            "category": "infrastructure" if i % 2 == 0 else "analytics",
+            "description": (
+                "High-throughput API payload item used to demonstrate GZip compression "
+                "savings over HTTP responses in production environments."
+            ),
+            "price_inr": 1000 + (i * 25),
+            "active": True,
+        }
+        for i in range(1, 201)
+    ]
+    return Response(
+        {
+            "count": len(items),
+            "tip": "Accept-Encoding: gzip vs identity அனுப்பி Content-Length அளவை ஒப்பிடவும்.",
+            "items": items,
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
+# 12. Asynchronous Task Queue (Celery-style Background Worker)
+# ---------------------------------------------------------------------------
+
+_job_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+
+
+def _run_background_job(job_id: int, duration: float):
+    """பின்னணியில் (Background Thread Worker) பெரிய வேலையைச் செய்து DB-ஐ புதுப்பிக்கும்."""
+    close_old_connections()
+    try:
+        job = AsyncJob.objects.get(pk=job_id)
+        job.status = AsyncJob.STATUS_RUNNING
+        job.save(update_fields=["status"])
+
+        # பெரிய அறிக்கை தயாரிப்பு / AI செயலாக்கத்தை உருவகப்படுத்துதல்
+        time.sleep(duration)
+
+        job.status = AsyncJob.STATUS_COMPLETED
+        job.result = {
+            "summary": f"Job '{job.job_type}' வெற்றிகரமாக முடிந்தது ✅",
+            "processed_records": 10000,
+            "processing_seconds": duration,
+        }
+        job.completed_at = timezone.now()
+        job.save(update_fields=["status", "result", "completed_at"])
+    except Exception as exc:
+        AsyncJob.objects.filter(pk=job_id).update(
+            status=AsyncJob.STATUS_FAILED,
+            result={"error": str(exc)},
+            completed_at=timezone.now(),
+        )
+    finally:
+        close_old_connections()
+
+
+@api_view(["POST"])
+def enqueue_async_job(request):
+    """
+    பெரிய வேலையை Queue-ல் போட்டுவிட்டு உடனே 202 Accepted திருப்பி அனுப்பும்!
+    (சர்வர் காத்திருக்காமல் உடனடியாகப் பதிலளிக்கும் — Celery.delay() போலவே செயல்படும்)
+    """
+    job_type = request.data.get("job_type", "monthly_sales_report")
+    payload = request.data.get("payload", {})
+    try:
+        duration = float(request.data.get("duration_seconds", 1.0))
+    except (TypeError, ValueError):
+        duration = 1.0
+    duration = max(0.05, min(duration, 5.0))
+
+    job = AsyncJob.objects.create(
+        job_type=job_type,
+        status=AsyncJob.STATUS_PENDING,
+        payload=payload if isinstance(payload, dict) else {},
+    )
+
+    # சோதனை சூழலில் (sync=true அனுப்பினால்) உடனே இயக்கலாம்; இல்லையேல் background queue-ல் இயங்கும்
+    if request.data.get("sync") is True:
+        _run_background_job(job.id, duration)
+        job.refresh_from_db()
+    else:
+        _job_executor.submit(_run_background_job, job.id, duration)
+
+    return Response(
+        {
+            "message": "பணி Queue-ல் சேர்க்கப்பட்டது (202 Accepted) — பின்னணியில் இயங்கும்.",
+            "poll_url": f"/api/v1/jobs/{job.id}/",
+            "job": AsyncJobSerializer(job).data,
+        },
+        status=status.HTTP_202_ACCEPTED,
+    )
+
+
+@api_view(["GET"])
+def async_job_list(request):
+    """அனைத்து பின்னணிப் பணிகளின் (Async Jobs) பட்டியல்."""
+    jobs = AsyncJob.objects.all()[:20]
+    return Response(AsyncJobSerializer(jobs, many=True).data)
+
+
+@api_view(["GET"])
+def async_job_detail(request, pk):
+    """ஒரு பின்னணிப் பணியின் தற்போதைய நிலை (pending -> running -> completed)."""
+    try:
+        job = AsyncJob.objects.get(pk=pk)
+    except AsyncJob.DoesNotExist:
+        return Response({"error": "Job not found"}, status=status.HTTP_404_NOT_FOUND)
+    return Response(AsyncJobSerializer(job).data)
+
+
+# ---------------------------------------------------------------------------
+# 13. Database Connection Pooling (CONN_MAX_AGE & Health Checks)
+# ---------------------------------------------------------------------------
+
+
+@api_view(["GET"])
+def db_pool_status(request):
+    """
+    தற்போதைய Database Connection Pooling அமைப்பு மற்றும் Connection மறுபயன்பாட்டைக் காட்டும்.
+    ஒரே connection_object_id மீண்டும் வந்தால் DB connection மறுபயன்படுத்தப்படுகிறது என்று அர்த்தம்!
+    """
+    connection.ensure_connection()
+    db_settings = connection.settings_dict
+    return Response(
+        {
+            "engine": db_settings.get("ENGINE"),
+            "conn_max_age_seconds": db_settings.get("CONN_MAX_AGE"),
+            "conn_health_checks": db_settings.get("CONN_HEALTH_CHECKS"),
+            "connection_usable": connection.is_usable(),
+            "connection_object_id": id(connection.connection),
+            "production_note": (
+                "Django CONN_MAX_AGE persistent connections-ஐ இயக்கும்; "
+                "PostgreSQL Production-ல் PgBouncer அல்லது psycopg_pool பயன்படுத்துவது சிறந்தது."
+            ),
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
+# 14. Sliding Window Rate Limiting (மேம்பட்ட Rate Limiting)
+# ---------------------------------------------------------------------------
+
+
+class SlidingWindowRateLimiter:
+    """
+    Sliding Window Log Rate Limiter:
+    கடந்த N வினாடிகளில் (rolling window) வந்த துல்லியமான request நேரங்களைக் கணக்கிடும்.
+    Fixed Window-ல் உள்ள boundary burst பிரச்சனையை இது முற்றிலும் தடுக்கும்!
+    """
+
+    def __init__(self, max_requests=4, window_seconds=10.0):
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self._hits = {}  # client_key -> deque[timestamps]
+        self._lock = threading.Lock()
+
+    def check(self, client_key: str):
+        now = time.monotonic()
+        with self._lock:
+            q = self._hits.setdefault(client_key, deque())
+            # Window-ஐ தாண்டிய பழைய timestamps-ஐ அகற்றுதல்
+            cutoff = now - self.window_seconds
+            while q and q[0] <= cutoff:
+                q.popleft()
+
+            if len(q) >= self.max_requests:
+                retry_after = round(self.window_seconds - (now - q[0]), 2)
+                return False, 0, max(0.1, retry_after)
+
+            q.append(now)
+            remaining = self.max_requests - len(q)
+            return True, remaining, 0.0
+
+    def reset(self):
+        with self._lock:
+            self._hits.clear()
+
+
+_sliding_limiter = SlidingWindowRateLimiter(max_requests=4, window_seconds=10.0)
+
+
+@api_view(["GET"])
+def sliding_window_rate_limited(request):
+    """
+    Sliding Window Rate Limit (10 வினாடி rolling window-ல் அதிகபட்சம் 4 requests).
+    5-வது request -> 429 Too Many Requests + துல்லியமான Retry-After வினாடிகள்!
+    """
+    client_ip = request.META.get("REMOTE_ADDR", "unknown")
+    allowed, remaining, retry_after = _sliding_limiter.check(client_ip)
+
+    if not allowed:
+        resp = Response(
+            {
+                "error": "Sliding Window Rate Limit exceeded (429 Too Many Requests)",
+                "algorithm": "sliding_window_log",
+                "limit": _sliding_limiter.max_requests,
+                "window_seconds": _sliding_limiter.window_seconds,
+                "retry_after_seconds": retry_after,
+            },
+            status=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+        resp["X-RateLimit-Limit"] = str(_sliding_limiter.max_requests)
+        resp["X-RateLimit-Remaining"] = "0"
+        resp["X-RateLimit-Window-Seconds"] = str(int(_sliding_limiter.window_seconds))
+        resp["Retry-After"] = str(retry_after)
+        return resp
+
+    resp = Response(
+        {
+            "message": "அனுமதிக்கப்பட்டது (Sliding Window ✅)",
+            "algorithm": "sliding_window_log",
+            "remaining_in_window": remaining,
+            "window_seconds": _sliding_limiter.window_seconds,
+        }
+    )
+    resp["X-RateLimit-Limit"] = str(_sliding_limiter.max_requests)
+    resp["X-RateLimit-Remaining"] = str(remaining)
+    resp["X-RateLimit-Window-Seconds"] = str(int(_sliding_limiter.window_seconds))
+    return resp
+
+
+@api_view(["POST"])
+def reset_sliding_window(request):
+    """Sliding Window கவுண்டரை மீட்டமைக்கும்."""
+    _sliding_limiter.reset()
+    return Response({"message": "Sliding Window Rate Limiter மீட்டமைக்கப்பட்டது ✅"})

@@ -1,6 +1,7 @@
 """அனைத்து மாதிரிகளையும் Django Admin தளத்தில் பதிவு செய்தல்."""
 from django.contrib import admin
 from .models import (
+    AsyncJob,
     Booking,
     Payment,
     Task,
@@ -22,3 +23,4 @@ admin.site.register(Booking)
 admin.site.register(Payment)
 admin.site.register(WebhookSubscription)
 admin.site.register(WebhookEventLog)
+admin.site.register(AsyncJob)

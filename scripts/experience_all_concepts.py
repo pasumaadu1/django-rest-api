@@ -183,7 +183,64 @@ def main():
     print(f"  Total Requests: {m['total_requests']} | Status Groups: {m['status_groups']}")
     print(f"  சமீபத்திய Trace Log: {m['recent_logs'][-1]}")
 
-    print("\n🎉 அனைத்து 12 Production API கருத்துகளையும் நேரடியாகச் சோதித்து முடித்துவிட்டீர்கள்!")
+    # 11. OpenAPI 3.0 Schema & Swagger UI
+    section(11, "API Documentation (OpenAPI 3.0 Schema & Swagger UI)")
+    req_docs = urllib.request.Request(f"{BASE_URL}/api/docs/")
+    with urllib.request.urlopen(req_docs, timeout=5) as r:
+        print(f"  Swagger UI (/api/docs/) -> HTTP {r.status} ✅ ({len(r.read())} bytes HTML)")
+    req_schema = urllib.request.Request(f"{BASE_URL}/api/schema/")
+    with urllib.request.urlopen(req_schema, timeout=5) as r:
+        print(f"  OpenAPI Schema (/api/schema/) -> HTTP {r.status} ✅ ({len(r.read())} bytes spec)")
+
+    # 12. Payload Compression (GZip vs Uncompressed)
+    section(12, "Payload Compression (GZip vs Uncompressed அளவு ஒப்பீடு)")
+    req_plain = urllib.request.Request(
+        f"{BASE_URL}/api/v1/compression/large-payload/",
+        headers={"Accept-Encoding": "identity"},
+    )
+    with urllib.request.urlopen(req_plain, timeout=5) as r:
+        plain_bytes = len(r.read())
+    req_gzip = urllib.request.Request(
+        f"{BASE_URL}/api/v1/compression/large-payload/",
+        headers={"Accept-Encoding": "gzip"},
+    )
+    with urllib.request.urlopen(req_gzip, timeout=5) as r:
+        gzip_bytes = len(r.read())
+        enc = r.headers.get("Content-Encoding")
+    saved_pct = round((1 - gzip_bytes / plain_bytes) * 100, 1)
+    print(f"  Uncompressed: {plain_bytes:,} bytes | GZip ({enc}): {gzip_bytes:,} bytes ⚡ ({saved_pct}% சுருக்கம்!)")
+
+    # 13. Asynchronous Task Queue (Celery-style Background Worker)
+    section(13, "Asynchronous Task Queue (202 Accepted -> Background Worker -> Completed)")
+    c_enq, _, b_enq, ms_enq = call_api(
+        "POST",
+        "/api/v1/jobs/enqueue/",
+        {"job_type": "monthly_analytics_report", "duration_seconds": 0.6},
+    )
+    job_id = b_enq["job"]["id"]
+    print(f"  Enqueue (0.6s heavy job): HTTP {c_enq} உடனடி பதில் ({ms_enq} ms!) | Job #{job_id} status={b_enq['job']['status']}")
+    time.sleep(0.8)
+    _, _, b_done, _ = call_api("GET", f"/api/v1/jobs/{job_id}/")
+    print(f"  0.8s கழித்து Poll (/api/v1/jobs/{job_id}/): status={b_done['status']} ✅ | Result={b_done['result']['summary']}")
+
+    # 14. Database Connection Pooling
+    section(14, "Database Connection Pooling (CONN_MAX_AGE & Connection Reuse)")
+    _, _, p_a, _ = call_api("GET", "/api/v1/db/pool-status/")
+    _, _, p_b, _ = call_api("GET", "/api/v1/db/pool-status/")
+    print(f"  CONN_MAX_AGE={p_a['conn_max_age_seconds']}s | Health Checks={p_a['conn_health_checks']} | Usable={p_a['connection_usable']}")
+    print(f"  Req #1 Conn ID={p_a['connection_object_id']} | Req #2 Conn ID={p_b['connection_object_id']}")
+
+    # 15. Sliding Window Rate Limiting
+    section(15, "Sliding Window Rate Limiting (10s rolling window-ல் 4 requests மட்டும்)")
+    call_api("POST", "/api/v1/rate-limited/sliding-window/reset/")
+    for i in range(1, 6):
+        c, h, b, _ = call_api("GET", "/api/v1/rate-limited/sliding-window/")
+        if c == 200:
+            print(f"  Sliding Req #{i}: HTTP {c} ✅ (Remaining={h.get('X-RateLimit-Remaining')}/{h.get('X-RateLimit-Limit')})")
+        else:
+            print(f"  Sliding Req #{i}: HTTP {c} ❌ BLOCKED (Retry-After={h.get('Retry-After')}s)")
+
+    print("\n🎉 அனைத்து 17 Production API கருத்துகளையும் நேரடியாகச் சோதித்து முடித்துவிட்டீர்கள்!")
 
 
 if __name__ == "__main__":

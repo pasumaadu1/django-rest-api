@@ -8,6 +8,8 @@ from .views import (
     TaskV2ViewSet,
     TaskViewSet,
     api_metrics,
+    async_job_detail,
+    async_job_list,
     auth_admin_only,
     auth_profile,
     book_ticket_optimistic,
@@ -15,11 +17,16 @@ from .views import (
     book_ticket_unsafe,
     cached_stats,
     clear_cached_stats,
+    db_pool_status,
     demo_auth_tokens,
+    enqueue_async_job,
     health_check,
+    large_payload_compression,
     payments_view,
     reset_circuit_breaker,
+    reset_sliding_window,
     security_validate_demo,
+    sliding_window_rate_limited,
     slow_endpoint,
     ticket_event_detail,
     ticket_events,
@@ -50,8 +57,10 @@ urlpatterns = [
     path("v1/health/", health_check, name="v1-health-check"),
     path("v1/", include(v1_router.urls)),
 
-    # Rate Limiting
+    # Rate Limiting (Fixed Window + Sliding Window)
     path("v1/rate-limited/", RateLimitedDemoView.as_view(), name="v1-rate-limited"),
+    path("v1/rate-limited/sliding-window/", sliding_window_rate_limited, name="v1-sliding-window"),
+    path("v1/rate-limited/sliding-window/reset/", reset_sliding_window, name="v1-sliding-window-reset"),
 
     # Authentication & Authorization
     path("v1/auth/demo-tokens/", demo_auth_tokens, name="v1-demo-tokens"),
@@ -87,6 +96,17 @@ urlpatterns = [
     path("v1/webhooks/subscribe/", webhook_subscriptions, name="v1-webhooks-subscribe"),
     path("v1/webhooks/receiver/", webhook_receiver, name="v1-webhooks-receiver"),
     path("v1/webhooks/events/", webhook_events, name="v1-webhooks-events"),
+
+    # Payload Compression (GZip)
+    path("v1/compression/large-payload/", large_payload_compression, name="v1-large-payload"),
+
+    # Asynchronous Task Queue (Celery-style Background Jobs)
+    path("v1/jobs/enqueue/", enqueue_async_job, name="v1-jobs-enqueue"),
+    path("v1/jobs/", async_job_list, name="v1-jobs-list"),
+    path("v1/jobs/<int:pk>/", async_job_detail, name="v1-jobs-detail"),
+
+    # Database Connection Pooling Inspector
+    path("v1/db/pool-status/", db_pool_status, name="v1-db-pool-status"),
 
     # API v2 endpoints (API Versioning)
     path("v2/", include(v2_router.urls)),

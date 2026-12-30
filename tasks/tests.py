@@ -17,8 +17,8 @@ from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from .models import Booking, Payment, Task, TicketEvent, WebhookEventLog
-from .views import _circuit_breaker
+from .models import AsyncJob, Booking, Payment, Task, TicketEvent, WebhookEventLog
+from .views import _circuit_breaker, _sliding_limiter
 
 
 class HealthAndCoreAPITest(APITestCase):
@@ -278,3 +278,65 @@ class CachingResilienceSecurityAPITest(APITestCase):
         metrics = self.client.get(reverse("v1-metrics"))
         self.assertEqual(metrics.status_code, status.HTTP_200_OK)
         self.assertGreaterEqual(metrics.data["total_requests"], 1)
+
+
+class AdvancedProductionConceptsAPITest(APITestCase):
+    """
+    கூடுதல் 5 Production API கருத்துகளுக்கான சோதனைகள்:
+    - OpenAPI Schema & Swagger UI
+    - GZip Payload Compression
+    - Asynchronous Task Queue (202 Accepted -> Completed)
+    - Database Connection Pooling
+    - Sliding Window Rate Limiting (4/10s -> 429 + Retry-After)
+    """
+
+    def setUp(self):
+        _sliding_limiter.reset()
+
+    def test_openapi_schema_and_swagger_ui(self):
+        schema_res = self.client.get(reverse("schema"))
+        self.assertEqual(schema_res.status_code, status.HTTP_200_OK)
+        swagger_res = self.client.get(reverse("swagger-ui"))
+        self.assertEqual(swagger_res.status_code, status.HTTP_200_OK)
+
+    def test_gzip_payload_compression(self):
+        url = reverse("v1-large-payload")
+        plain = self.client.get(url, HTTP_ACCEPT_ENCODING="identity")
+        gzipped = self.client.get(url, HTTP_ACCEPT_ENCODING="gzip")
+
+        self.assertEqual(plain.status_code, status.HTTP_200_OK)
+        self.assertEqual(gzipped.status_code, status.HTTP_200_OK)
+        self.assertEqual(gzipped["Content-Encoding"], "gzip")
+        # GZip சுருக்கம் குறைந்தது 80% அளவைக் குறைத்திருக்க வேண்டும்
+        self.assertLess(len(gzipped.content), len(plain.content) * 0.2)
+
+    def test_async_task_queue_enqueue_and_complete(self):
+        res = self.client.post(
+            reverse("v1-jobs-enqueue"),
+            {"job_type": "export_csv", "duration_seconds": 0.05, "sync": True},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_202_ACCEPTED)
+        job_id = res.data["job"]["id"]
+
+        detail = self.client.get(reverse("v1-jobs-detail", args=[job_id]))
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail.data["status"], AsyncJob.STATUS_COMPLETED)
+
+    def test_db_connection_pooling_status(self):
+        res = self.client.get(reverse("v1-db-pool-status"))
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data["conn_max_age_seconds"], 60)
+        self.assertTrue(res.data["conn_health_checks"])
+        self.assertTrue(res.data["connection_usable"])
+
+    def test_sliding_window_rate_limiting(self):
+        url = reverse("v1-sliding-window")
+        for i in range(4):
+            res = self.client.get(url)
+            self.assertEqual(res.status_code, status.HTTP_200_OK, f"Req {i+1} failed")
+            self.assertEqual(res["X-RateLimit-Limit"], "4")
+
+        blocked = self.client.get(url)
+        self.assertEqual(blocked.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertIn("Retry-After", blocked)

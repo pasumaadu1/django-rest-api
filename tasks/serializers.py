@@ -8,6 +8,7 @@ import re
 from rest_framework import serializers
 
 from .models import (
+    AsyncJob,
     Booking,
     Payment,
     Task,
@@ -167,3 +168,18 @@ class WebhookEventLogSerializer(serializers.ModelSerializer):
             "response_status",
             "created_at",
         ]
+
+
+class AsyncJobSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AsyncJob
+        fields = [
+            "id",
+            "job_type",
+            "status",
+            "payload",
+            "result",
+            "created_at",
+            "completed_at",
+        ]
+        read_only_fields = ["id", "status", "result", "created_at", "completed_at"]

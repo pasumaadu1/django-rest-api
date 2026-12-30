@@ -18,6 +18,11 @@ Django மற்றும் Django REST Framework (DRF) கொண்டு உ�
 | 10 | **Security, Input Validation & CORS** | `POST /api/v1/security/validate/` + `Origin` header | தவறான email/age, XSS, SQLi → `400 Bad Request`; அனுமதிக்கப்படாத CORS தடுப்பு |
 | 11 | **Observability & Metrics** | `GET /api/v1/metrics/` | Total requests, `2xx`/`4xx`/`5xx`, average latency, trace logs |
 | 12 | **Webhooks (Event-Driven)** | `/api/v1/webhooks/subscribe/`, `/events/` | Payment வெற்றியடைந்தவுடன் HMAC signature-உடன் தானியங்கி Webhook நிகழ்வு |
+| 13 | **API Documentation (Swagger & ReDoc)** | `GET /api/docs/`, `/api/redoc/`, `/api/schema/` | OpenAPI 3.0 விவரக்குறிப்பு & உலாவியில் நேரடியாகச் சோதிக்கும் Swagger UI |
+| 14 | **Payload Compression (GZip)** | `GET /api/v1/compression/large-payload/` | `Accept-Encoding: gzip` மூலம் ~40KB JSON → ~1.5KB (**95%+ சுருக்கம்!**) |
+| 15 | **Async Task Queue (Celery-style)** | `POST /api/v1/jobs/enqueue/`, `GET /api/v1/jobs/{id}/` | உடனே `202 Accepted` பதில்; பின்னணி worker முடித்தபின் `completed` |
+| 16 | **DB Connection Pooling** | `GET /api/v1/db/pool-status/` | `CONN_MAX_AGE=60`, `CONN_HEALTH_CHECKS=True`, Connection மறுபயன்பாடு |
+| 17 | **Sliding Window Rate Limiting** | `GET /api/v1/rate-limited/sliding-window/` | 10 வினாடி rolling window-ல் 4 requests; 5-வது `429` + `Retry-After` |
 
 ## Ubuntu WSL-ல் இயக்குவது எப்படி?
 

@@ -1,6 +1,8 @@
 """
 Django REST API Lab திட்டத்திற்கான மைய அமைப்புகள் (Project Settings).
-Rate Limiting, Token Auth, Caching, Pagination, CORS & Observability உள்ளடக்கியது.
+17 Production API கருத்துகள்:
+Rate Limiting (Fixed & Sliding Window), Token Auth, Caching, Pagination, CORS,
+Observability, OpenAPI/Swagger UI, GZip Compression, Async Queue & DB Connection Pooling.
 """
 import os
 from pathlib import Path
@@ -18,7 +20,7 @@ ALLOWED_HOSTS = os.environ.get(
     "DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,0.0.0.0,testserver"
 ).split(",")
 
-# அனுமதிக்கப்பட்ட CORS Origin-கள் (மற்ற Origin-களுக்கு CORS header வராது)
+# அனுமதிக்கப்பட்ட CORS Origin-கள்
 CORS_ALLOWED_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
@@ -32,9 +34,10 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
-    # Django REST Framework & Token Authentication
+    # Django REST Framework, Token Auth & OpenAPI/Swagger UI
     "rest_framework",
     "rest_framework.authtoken",
+    "drf_spectacular",
     # நமது API செயலி
     "tasks",
 ]
@@ -42,6 +45,8 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     # Observability (X-Request-ID, X-Response-Time-Ms, Live Metrics)
     "tasks.middleware.ObservabilityMiddleware",
+    # Payload Compression (GZip: பெரிய JSON பதில்களை 80-95% சுருக்கும்)
+    "django.middleware.gzip.GZipMiddleware",
     # CORS பாதுகாப்பு Middleware
     "tasks.middleware.SimpleCORSMiddleware",
     "django.middleware.security.SecurityMiddleware",
@@ -73,16 +78,19 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "config.wsgi.application"
 
+# Database Connection Pooling:
+# CONN_MAX_AGE=60 -> ஒவ்வொரு request-க்கும் புதிய DB connection திறக்காமல் 60 வினாடிகள் மறுபயன்பாடு செய்யும்
+# (Production PostgreSQL-ல் இதோடு PgBouncer அல்லது psycopg_pool பயன்படுத்துவார்கள்)
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
         "NAME": BASE_DIR / "db.sqlite3",
-        # Concurrency சோதனைகளின்போது SQLite lock காத்திருப்பு நேரம் (வினாடிகள்)
+        "CONN_MAX_AGE": 60,
+        "CONN_HEALTH_CHECKS": True,
         "OPTIONS": {"timeout": 20},
     }
 }
 
-# தற்காலிக நினைவக Cache (Caching & Rate Limiting-க்காக)
 CACHES = {
     "default": {
         "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
@@ -105,7 +113,7 @@ USE_TZ = True
 STATIC_URL = "static/"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# Django REST Framework அமைப்புகள் (Auth, Rate Limiting, Pagination)
+# Django REST Framework அமைப்புகள்
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": [
         "rest_framework.renderers.JSONRenderer",
@@ -118,17 +126,27 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.AllowAny",
     ],
-    # Rate Limiting (Throttling) வரம்புகள்
     "DEFAULT_THROTTLE_CLASSES": [
         "rest_framework.throttling.ScopedRateThrottle",
     ],
     "DEFAULT_THROTTLE_RATES": {
-        # சோதனைக்காக நிமிடத்திற்கு 5 கோரிக்கைகள் மட்டுமே அனுமதி (6-வது request → 429)
         "demo_strict": "5/min",
     },
+    # OpenAPI 3.0 Schema (Swagger UI & ReDoc)
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 }
 
-# Structured Logging அமைப்பு
+SPECTACULAR_SETTINGS = {
+    "TITLE": "Django REST API — Production Concepts Lab",
+    "DESCRIPTION": (
+        "17 Production API கருத்துகளை (Rate Limiting, Sliding Window, Concurrency, "
+        "Idempotency, Caching, Circuit Breaker, GZip Compression, Async Task Queue, "
+        "DB Connection Pooling, Webhooks, Observability) நேரடியாகச் சோதிக்கும் API."
+    ),
+    "VERSION": "2.0.0",
+    "SERVE_INCLUDE_SCHEMA": False,
+}
+
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
