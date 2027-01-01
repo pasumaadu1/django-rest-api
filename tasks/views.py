@@ -29,12 +29,14 @@ from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.authtoken.models import Token
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework_simplejwt.authentication import JWTStatelessUserAuthentication
+from rest_framework_simplejwt.tokens import RefreshToken
 
 from .middleware import (
     _DBQueryProfiler,
@@ -45,16 +47,21 @@ from .middleware import (
 )
 from .models import (
     AsyncJob,
+    AuditLog,
     Booking,
+    CustomerPIIVault,
     Payment,
     Task,
     TicketEvent,
     WebhookEventLog,
     WebhookSubscription,
 )
+from .permissions import HasRequiredScope, IsOwnerOrAdmin
 from .serializers import (
     AsyncJobSerializer,
+    AuditLogSerializer,
     BookingSerializer,
+    CustomerPIIVaultSerializer,
     PaymentSerializer,
     TaskSerializer,
     TaskV2Serializer,
@@ -1066,3 +1073,166 @@ def db_query_profiling_demo(request):
             "tip": "?mode=bad vs ?mode=optimized ஒப்பிட்டு X-DB-Query-Count header-ஐப் பாருங்கள்!",
         }
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 1: Stateless JWT, RBAC Scopes & Object-Level Permissions
+# ---------------------------------------------------------------------------
+
+
+def _issue_scoped_jwt(user: User, scopes: list) -> dict:
+    """Custom 'scopes' & 'role' claim-களுடன் signed JWT (HS256) உருவாக்கும்."""
+    refresh = RefreshToken.for_user(user)
+    refresh["username"] = user.username
+    refresh["role"] = "admin" if user.is_staff else "user"
+    refresh["scopes"] = scopes
+    access = refresh.access_token
+    access["username"] = user.username
+    access["role"] = "admin" if user.is_staff else "user"
+    access["scopes"] = scopes
+    return {"access": str(access), "refresh": str(refresh), "scopes": scopes}
+
+
+@api_view(["POST"])
+def jwt_demo_tokens(request):
+    """
+    Phase 1 & 2 சோதனை:
+    Argon2 password hash-உடன் demo_user, demo_user_2, demo_admin உருவாக்கி
+    Stateless JWT (Bearer) + RBAC scopes வழங்கும்.
+    """
+    u1, _ = User.objects.get_or_create(username="jwt_user_1", defaults={"email": "u1@example.com"})
+    if not u1.password.startswith("argon2$"):
+        u1.set_password("ZeroTrustUser1!2027")
+        u1.save(update_fields=["password"])
+
+    u2, _ = User.objects.get_or_create(username="jwt_user_2", defaults={"email": "u2@example.com"})
+    if not u2.password.startswith("argon2$"):
+        u2.set_password("ZeroTrustUser2!2027")
+        u2.save(update_fields=["password"])
+
+    admin_u, _ = User.objects.get_or_create(
+        username="jwt_admin",
+        defaults={"email": "admin@example.com", "is_staff": True, "is_superuser": True},
+    )
+    if not admin_u.password.startswith("argon2$"):
+        admin_u.set_password("ZeroTrustAdmin!2027")
+        admin_u.save(update_fields=["password"])
+
+    return Response(
+        {
+            "message": "Header-ல் 'Authorization: Bearer <access>' என அனுப்பிச் சோதிக்கவும்.",
+            "password_hasher_prefix": u1.password.split("$")[0],
+            "user_1": _issue_scoped_jwt(u1, ["tasks:read", "tasks:write"]),
+            "user_2": _issue_scoped_jwt(u2, ["tasks:read", "tasks:write"]),
+            "admin": _issue_scoped_jwt(admin_u, ["tasks:read", "tasks:write", "admin:audit"]),
+        }
+    )
+
+
+@api_view(["GET"])
+@authentication_classes([JWTStatelessUserAuthentication])
+@permission_classes([IsAuthenticated])
+def jwt_stateless_verify(request):
+    """
+    Zero-Trust Stateless JWT சரிபார்ப்பு:
+    Database-ஐ ஒருமுறை கூட அணுகாமல் (X-DB-Query-Count: 0!) JWT கையொப்பம்,
+    exp, iss, மற்றும் scopes-ஐ உள்ளூரிலேயே சரிபார்க்கும்!
+    """
+    token = request.auth
+    return Response(
+        {
+            "stateless_verified": True,
+            "user_id": request.user.id,
+            "username": token.get("username"),
+            "role": token.get("role"),
+            "scopes": token.get("scopes", []),
+            "issuer": token.get("iss"),
+            "note": "X-DB-Query-Count: 0 — Database overhead இல்லை!",
+        }
+    )
+
+
+class ScopedAuditReportView(APIView):
+    """RBAC Scope சோதனை: 'admin:audit' scope உள்ள JWT-க்கு மட்டுமே 200 OK; மற்றவருக்கு 403."""
+
+    authentication_classes = [JWTStatelessUserAuthentication]
+    permission_classes = [IsAuthenticated, HasRequiredScope]
+    required_scopes = ["admin:audit"]
+
+    def get(self, request):
+        return Response(
+            {
+                "authorized": True,
+                "required_scopes": self.required_scopes,
+                "token_scopes": request.auth.get("scopes", []),
+                "message": "RBAC Scope ('admin:audit') சரிபார்ப்பு வெற்றி ✅",
+            }
+        )
+
+
+class SecureTaskViewSet(viewsets.ModelViewSet):
+    """
+    Object-Level Permission (Row-Level Security) சோதனை:
+    - உருவாக்கும்போது owner = request.user எனத் தானாகச் சேமிக்கும்
+    - ஒரு பயனர் மற்றவரின் Task-ஐ GET/PATCH/DELETE செய்ய முயன்றால் 403 Forbidden வரும்!
+    """
+
+    queryset = Task.objects.all()
+    serializer_class = TaskSerializer
+    permission_classes = [IsAuthenticated, IsOwnerOrAdmin]
+
+    def perform_create(self, serializer):
+        serializer.save(owner=self.request.user)
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: Field-Level Encryption (Fernet AES PII Vault) & Audit Logs
+# ---------------------------------------------------------------------------
+
+
+@api_view(["GET", "POST"])
+def pii_vault_view(request):
+    """
+    Fernet AES Field-Level Encryption சோதனை:
+    POST -> PII தரவை encrypt செய்து DB-ல் சேமிக்கும்.
+    GET  -> Decrypted மதிப்பையும், DB-ல் உண்மையில் சேமிக்கப்பட்டுள்ள encrypted ciphertext-ஐயும்
+            அருகருகே காட்டும்!
+    """
+    if request.method == "POST":
+        serializer = CustomerPIIVaultSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        record = serializer.save()
+
+        # DB-ல் உண்மையில் சேமிக்கப்பட்ட raw ciphertext-ஐ நேரடியாகப் படித்துக் காட்டுதல்
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT email_encrypted, national_id_encrypted FROM tasks_customerpiivault WHERE id = %s",
+                [record.id],
+            )
+            raw_email, raw_nid = cursor.fetchone()
+
+        return Response(
+            {
+                "decrypted_api_view": CustomerPIIVaultSerializer(record).data,
+                "raw_db_ciphertext": {
+                    "email_encrypted": raw_email,
+                    "national_id_encrypted": raw_nid,
+                },
+                "note": "DB-ல் Fernet AES ciphertext (gAAAAA...) மட்டுமே சேமிக்கப்பட்டுள்ளது!",
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    records = CustomerPIIVault.objects.all().order_by("-id")[:10]
+    return Response(CustomerPIIVaultSerializer(records, many=True).data)
+
+
+class AuditLogListView(APIView):
+    """Phase 2: Audit Log வரலாறு ('admin:audit' scope உள்ளவர்களுக்கு மட்டுமே அனுமதி)."""
+
+    permission_classes = [IsAuthenticated, HasRequiredScope]
+    required_scopes = ["admin:audit"]
+
+    def get(self, request):
+        logs = AuditLog.objects.all()[:30]
+        return Response(AuditLogSerializer(logs, many=True).data)

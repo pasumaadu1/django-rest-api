@@ -1,20 +1,26 @@
 """
-Django REST API Lab திட்டத்திற்கான மைய அமைப்புகள் (Project Settings).
-இரண்டு நிலைகளிலும் (Modes) தடையின்றி இயங்கும்:
-1. Production / Docker Compose Mode: PostgreSQL 16 + Redis 7 + Celery Worker + Gunicorn
-2. Local Quick WSL Mode (env இல்லை என்றால்): SQLite + LocMemCache + ThreadPool Queue
+Django REST API Lab — Enterprise Zero-Trust Security + Full Production Stack Settings.
+Phase 1: Stateless JWT (simplejwt), RBAC Scopes, Object-Level Permissions
+Phase 2: Argon2 Password Hashing, Fernet PII Encryption, Audit Logging
+Phase 3: Environment-gated HTTPS/HSTS/CSP/Secure Cookies, SSL DB, Strict SECRET_KEY
 """
 import os
+from datetime import timedelta
 from pathlib import Path
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-SECRET_KEY = os.environ.get(
-    "DJANGO_SECRET_KEY",
-    "django-insecure-local-dev-key-change-in-production",
-)
-
 DEBUG = os.environ.get("DJANGO_DEBUG", "True").lower() == "true"
+USE_HTTPS = os.environ.get("USE_HTTPS", "False").lower() == "true"
+
+# Phase 3: Production-ல் (DEBUG=False) hardcoded/insecure SECRET_KEY அனுமதிக்கப்படாது!
+_env_secret = os.environ.get("DJANGO_SECRET_KEY", "")
+if not DEBUG and (not _env_secret or _env_secret.startswith("django-insecure-")):
+    raise ImproperlyConfigured(
+        "Production-ல் (DJANGO_DEBUG=False) பாதுகாப்பான DJANGO_SECRET_KEY environment variable கட்டாயம்!"
+    )
+SECRET_KEY = _env_secret or "django-insecure-local-dev-only-never-use-in-prod"
 
 ALLOWED_HOSTS = os.environ.get(
     "DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,0.0.0.0,testserver"
@@ -33,7 +39,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
-    # Django REST Framework, Token Auth & OpenAPI/Swagger UI
+    # Django REST Framework, Token Auth, JWT & OpenAPI/Swagger UI
     "rest_framework",
     "rest_framework.authtoken",
     "drf_spectacular",
@@ -42,11 +48,8 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
-    # Observability (X-Request-ID, X-Response-Time-Ms, Live Metrics)
     "tasks.middleware.ObservabilityMiddleware",
-    # Payload Compression (GZip)
     "django.middleware.gzip.GZipMiddleware",
-    # CORS பாதுகாப்பு Middleware
     "tasks.middleware.SimpleCORSMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -78,9 +81,15 @@ TEMPLATES = [
 WSGI_APPLICATION = "config.wsgi.application"
 
 # ---------------------------------------------------------------------------
-# Database அமைப்பு (POSTGRES_HOST இருந்தால் PostgreSQL + Connection Pooling; இல்லையேல் SQLite)
+# Database அமைப்பு (PostgreSQL + Optional SSL verify-full + Connection Pooling)
 # ---------------------------------------------------------------------------
 if os.environ.get("POSTGRES_HOST"):
+    pg_options = {}
+    pg_sslmode = os.environ.get("POSTGRES_SSLMODE", "")
+    if pg_sslmode:
+        # Production-ல் POSTGRES_SSLMODE=verify-full அமைக்கலாம்
+        pg_options["sslmode"] = pg_sslmode
+
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.postgresql",
@@ -89,9 +98,9 @@ if os.environ.get("POSTGRES_HOST"):
             "PASSWORD": os.environ.get("POSTGRES_PASSWORD", "django_pass"),
             "HOST": os.environ.get("POSTGRES_HOST", "db"),
             "PORT": os.environ.get("POSTGRES_PORT", "5432"),
-            # Persistent Connection Pooling (60 வினாடிகள்)
             "CONN_MAX_AGE": int(os.environ.get("DB_CONN_MAX_AGE", "60")),
             "CONN_HEALTH_CHECKS": True,
+            "OPTIONS": pg_options,
         }
     }
 else:
@@ -106,7 +115,16 @@ else:
     }
 
 # ---------------------------------------------------------------------------
-# Cache அமைப்பு (REDIS_URL இருந்தால் Redis Cache; இல்லையேல் LocMemCache)
+# Phase 2: Argon2 Password Hashing (முதன்மை) + PBKDF2 (பழைய கடவுச்சொற்கள் ஆதரவு)
+# ---------------------------------------------------------------------------
+PASSWORD_HASHERS = [
+    "django.contrib.auth.hashers.Argon2PasswordHasher",
+    "django.contrib.auth.hashers.PBKDF2PasswordHasher",
+    "django.contrib.auth.hashers.PBKDF2SHA1PasswordHasher",
+]
+
+# ---------------------------------------------------------------------------
+# Cache & Celery அமைப்புகள்
 # ---------------------------------------------------------------------------
 REDIS_URL = os.environ.get("REDIS_URL", "")
 if REDIS_URL:
@@ -114,9 +132,7 @@ if REDIS_URL:
         "default": {
             "BACKEND": "django_redis.cache.RedisCache",
             "LOCATION": REDIS_URL,
-            "OPTIONS": {
-                "CLIENT_CLASS": "django_redis.client.DefaultClient",
-            },
+            "OPTIONS": {"CLIENT_CLASS": "django_redis.client.DefaultClient"},
         }
     }
 else:
@@ -127,9 +143,6 @@ else:
         }
     }
 
-# ---------------------------------------------------------------------------
-# Celery அமைப்பு (Redis Message Broker வழியாக Asynchronous Task Queue)
-# ---------------------------------------------------------------------------
 CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", REDIS_URL)
 CELERY_RESULT_BACKEND = os.environ.get("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)
 CELERY_ACCEPT_CONTENT = ["json"]
@@ -154,12 +167,34 @@ STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+# ---------------------------------------------------------------------------
+# Phase 3: Cookie & Transport Security (Local HTTP பாதிக்கப்படாமல் USE_HTTPS-ஆல் கட்டுப்படுத்தப்படும்)
+# ---------------------------------------------------------------------------
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+CSRF_COOKIE_SAMESITE = "Lax"
+SECURE_CONTENT_TYPE_NOSNIFF = True
+X_FRAME_OPTIONS = "DENY"
+
+if USE_HTTPS:
+    SECURE_SSL_REDIRECT = True
+    SECURE_HSTS_SECONDS = 31536000  # 1 ஆண்டு
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_PRELOAD = True
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+# ---------------------------------------------------------------------------
+# DRF & Phase 1 Stateless JWT (SimpleJWT) அமைப்புகள்
+# ---------------------------------------------------------------------------
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": [
         "rest_framework.renderers.JSONRenderer",
         "rest_framework.renderers.BrowsableAPIRenderer",
     ],
     "DEFAULT_AUTHENTICATION_CLASSES": [
+        "rest_framework_simplejwt.authentication.JWTAuthentication",
         "rest_framework.authentication.TokenAuthentication",
         "rest_framework.authentication.SessionAuthentication",
     ],
@@ -172,29 +207,35 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "demo_strict": "5/min",
     },
-    # Centralized Exception Handling (அனைத்து பிழைகளுக்கும் ஒரே சீரான JSON வடிவம்)
     "EXCEPTION_HANDLER": "tasks.exceptions.centralized_exception_handler",
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 }
 
+SIMPLE_JWT = {
+    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=30),
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=1),
+    "ALGORITHM": "HS256",
+    "ISSUER": "django-rest-api-zero-trust",
+    "AUTH_HEADER_TYPES": ("Bearer",),
+}
+
 SPECTACULAR_SETTINGS = {
-    "TITLE": "Django REST API — Full Production Stack (PostgreSQL + Redis + Celery)",
+    "TITLE": "Django REST API — 100% Zero-Trust Security + Full Production Stack",
     "DESCRIPTION": (
-        "17 Production API கருத்துகள் + Docker Compose (PostgreSQL 16, Redis 7, "
-        "Celery Worker, Gunicorn) கொண்ட முழுமையான சோதனை API."
+        "Stateless JWT, Object-Level Permissions, RBAC Scopes, Argon2, Fernet PII Encryption, "
+        "Audit Logging, Distributed Tracing, Prometheus/Grafana & DevSecOps CI."
     ),
-    "VERSION": "2.1.0",
+    "VERSION": "3.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
 }
+
+# Function-based @api_view endpoints-க்கான drf-spectacular W001/W002 குறிப்புகளை அமைதிப்படுத்தல்
+SILENCED_SYSTEM_CHECKS = ["drf_spectacular.W001", "drf_spectacular.W002"]
 
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
-    "handlers": {
-        "console": {
-            "class": "logging.StreamHandler",
-        },
-    },
+    "handlers": {"console": {"class": "logging.StreamHandler"}},
     "loggers": {
         "api.observability": {
             "handlers": ["console"],

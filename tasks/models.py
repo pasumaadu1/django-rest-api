@@ -1,11 +1,17 @@
 """
 தரவுத்தள மாதிரிகள் (Database Models):
-- Task: CRUD, Pagination, Filtering, Sorting, Versioning
+- Task: CRUD, Pagination, Filtering, Sorting, Versioning, Object-Level Owner
 - TicketEvent & Booking: Concurrency (Pessimistic & Optimistic Locking)
 - Payment: Idempotency (Idempotency-Key)
 - WebhookSubscription & WebhookEventLog: Event-driven Webhooks
+- AsyncJob: Asynchronous Task Queue (Celery)
+- CustomerPIIVault: Field-Level Encryption (Fernet AES)
+- AuditLog: Automatic DB Audit Logging
 """
+from django.contrib.auth.models import User
 from django.db import models
+
+from .crypto import EncryptedTextField
 
 
 class Task(models.Model):
@@ -39,6 +45,14 @@ class Task(models.Model):
     priority = models.CharField(
         max_length=10, choices=PRIORITY_CHOICES, default=PRIORITY_MEDIUM
     )
+    # Phase 1: Object-Level Permission (Row-Level Security: owner == request.user)
+    owner = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="owned_tasks",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -55,7 +69,6 @@ class TicketEvent(models.Model):
     name = models.CharField(max_length=150)
     total_seats = models.PositiveIntegerField(default=1)
     available_seats = models.PositiveIntegerField(default=1)
-    # Optimistic Locking-க்கான Version எண்
     version = models.PositiveIntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -140,3 +153,37 @@ class AsyncJob(models.Model):
     def __str__(self) -> str:
         return f"Job #{self.id} ({self.job_type}: {self.status})"
 
+
+class CustomerPIIVault(models.Model):
+    """
+    Phase 2: Field-Level Encryption (Fernet AES) சோதனைக்கான PII மாதிரி.
+    email_encrypted & national_id_encrypted ஆகியவை DB-ல் ciphertext-ஆக மட்டுமே சேமிக்கப்படும்!
+    """
+
+    customer_name = models.CharField(max_length=120)
+    email_encrypted = EncryptedTextField()
+    national_id_encrypted = EncryptedTextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self) -> str:
+        return f"PIIVault #{self.id} ({self.customer_name})"
+
+
+class AuditLog(models.Model):
+    """
+    Phase 2: Audit Logging — முக்கிய தரவுத்தள மாற்றங்களை (CREATE / UPDATE / DELETE)
+    தானாகப் பதிவு செய்யும் பாதுகாப்பு வரலாற்று அட்டவணை.
+    """
+
+    action = models.CharField(max_length=16)
+    model_name = models.CharField(max_length=64)
+    object_id = models.CharField(max_length=64)
+    actor = models.CharField(max_length=120, default="system")
+    changes = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self) -> str:
+        return f"[{self.action}] {self.model_name}#{self.object_id} by {self.actor}"

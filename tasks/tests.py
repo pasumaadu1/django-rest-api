@@ -17,7 +17,7 @@ from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from .models import AsyncJob, Booking, Payment, Task, TicketEvent, WebhookEventLog
+from .models import AsyncJob, AuditLog, Booking, Payment, Task, TicketEvent, WebhookEventLog
 from .views import _circuit_breaker, _sliding_limiter
 
 
@@ -423,3 +423,104 @@ class EnterpriseObservabilityAndSecurityAPITest(APITestCase):
         self.assertIn("django_api_up 1", body)
         self.assertIn("django_api_requests_total", body)
         self.assertIn("django_api_sql_queries_total", body)
+
+
+class ZeroTrustSecurityArchitectureAPITest(APITestCase):
+    """
+    3-Phase Zero-Trust Security சோதனைகள்:
+    - Phase 1: Stateless JWT (0 DB queries), RBAC Scopes, Object-Level Permissions
+    - Phase 2: Argon2 Password Hashing, Fernet PII Field Encryption, Audit Logging
+    - Phase 3: CSP Header & Cookie Hardening
+    """
+
+    def test_stateless_jwt_and_argon2_and_rbac_scopes(self):
+        tokens = self.client.post(reverse("v1-jwt-demo")).data
+        # Phase 2: Argon2 password hasher உறுதி
+        self.assertEqual(tokens["password_hasher_prefix"], "argon2")
+
+        u1_jwt = tokens["user_1"]["access"]
+        admin_jwt = tokens["admin"]["access"]
+
+        # Phase 1: Stateless JWT -> 0 DB queries!
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {u1_jwt}")
+        verify = self.client.get(reverse("v1-jwt-stateless"))
+        self.assertEqual(verify.status_code, status.HTTP_200_OK)
+        self.assertTrue(verify.data["stateless_verified"])
+        self.assertEqual(verify["X-DB-Query-Count"], "0")
+        self.assertIn("Content-Security-Policy", verify)
+
+        # Phase 1: RBAC Scope check (user_1 lacks 'admin:audit' -> 403)
+        denied = self.client.get(reverse("v1-scoped-audit"))
+        self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Admin JWT has 'admin:audit' -> 200 OK
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {admin_jwt}")
+        allowed = self.client.get(reverse("v1-scoped-audit"))
+        self.assertEqual(allowed.status_code, status.HTTP_200_OK)
+        self.assertTrue(allowed.data["authorized"])
+
+    def test_object_level_permissions_row_level_security(self):
+        tokens = self.client.post(reverse("v1-jwt-demo")).data
+        u1_jwt = tokens["user_1"]["access"]
+        u2_jwt = tokens["user_2"]["access"]
+        admin_jwt = tokens["admin"]["access"]
+
+        # user_1 creates a private task
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {u1_jwt}")
+        created = self.client.post(
+            "/api/v1/secure/tasks/",
+            {"title": "User 1 Private Task"},
+            format="json",
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        task_id = created.data["id"]
+
+        # user_2 tries to read/modify user_1's task -> 403 Forbidden!
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {u2_jwt}")
+        self.assertEqual(
+            self.client.get(f"/api/v1/secure/tasks/{task_id}/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.patch(
+                f"/api/v1/secure/tasks/{task_id}/", {"title": "Hacked"}, format="json"
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # user_1 & admin can access -> 200 OK
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {u1_jwt}")
+        self.assertEqual(
+            self.client.get(f"/api/v1/secure/tasks/{task_id}/").status_code,
+            status.HTTP_200_OK,
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {admin_jwt}")
+        self.assertEqual(
+            self.client.get(f"/api/v1/secure/tasks/{task_id}/").status_code,
+            status.HTTP_200_OK,
+        )
+
+    def test_fernet_pii_encryption_and_audit_logging(self):
+        res = self.client.post(
+            reverse("v1-pii-vault"),
+            {
+                "customer_name": "Kava",
+                "email_encrypted": "secret.kava@example.com",
+                "national_id_encrypted": "ABCDE1234F",
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        # API returns decrypted values
+        self.assertEqual(
+            res.data["decrypted_api_view"]["email_encrypted"], "secret.kava@example.com"
+        )
+        # Raw DB column holds Fernet ciphertext, NOT plaintext!
+        raw_email = res.data["raw_db_ciphertext"]["email_encrypted"]
+        self.assertTrue(raw_email.startswith("gAAAAA"))
+        self.assertNotIn("secret.kava@example.com", raw_email)
+
+        # AuditLog automatically recorded the CREATE with PII redacted
+        audit = AuditLog.objects.filter(model_name="CustomerPIIVault", action="CREATE").first()
+        self.assertIsNotNone(audit)
+        self.assertEqual(audit.changes["pii_fields"], "REDACTED_ENCRYPTED")

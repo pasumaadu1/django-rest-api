@@ -192,10 +192,14 @@ class ObservabilityMiddleware:
         response["X-DB-Query-Count"] = str(sql_count)
         response["X-DB-Query-Time-Ms"] = str(sql_ms)
 
-        # DAST Security Hardening Headers
+        # DAST & Phase 3 Security Hardening Headers (CSP உட்பட)
         response.setdefault("X-Content-Type-Options", "nosniff")
         response.setdefault("X-Frame-Options", "DENY")
         response.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        if request.path.startswith(("/api/v1/", "/api/v2/")):
+            response.setdefault(
+                "Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"
+            )
 
         record_span(
             trace_id=trace_id,

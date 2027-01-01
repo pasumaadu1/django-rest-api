@@ -1,9 +1,13 @@
 """API URL ரூட்டிங் (Legacy /api/, Versioned /api/v1/ மற்றும் /api/v2/)."""
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from .views import (
+    AuditLogListView,
     RateLimitedDemoView,
+    ScopedAuditReportView,
+    SecureTaskViewSet,
     TaskV1ViewSet,
     TaskV2ViewSet,
     TaskViewSet,
@@ -23,8 +27,11 @@ from .views import (
     distributed_tracing_demo,
     enqueue_async_job,
     health_check,
+    jwt_demo_tokens,
+    jwt_stateless_verify,
     large_payload_compression,
     payments_view,
+    pii_vault_view,
     recent_traces_view,
     reset_circuit_breaker,
     reset_sliding_window,
@@ -52,6 +59,10 @@ v1_router.register(r"tasks", TaskV1ViewSet, basename="v1-task")
 v2_router = DefaultRouter()
 v2_router.register(r"tasks", TaskV2ViewSet, basename="v2-task")
 
+# Phase 1: Object-Level Protected Router (/api/v1/secure/tasks/)
+secure_router = DefaultRouter()
+secure_router.register(r"tasks", SecureTaskViewSet, basename="secure-task")
+
 urlpatterns = [
     # Legacy endpoints
     path("health/", health_check, name="health-check"),
@@ -66,10 +77,20 @@ urlpatterns = [
     path("v1/rate-limited/sliding-window/", sliding_window_rate_limited, name="v1-sliding-window"),
     path("v1/rate-limited/sliding-window/reset/", reset_sliding_window, name="v1-sliding-window-reset"),
 
-    # Authentication & Authorization
+    # Authentication & Authorization (Token + Phase 1 Stateless JWT & RBAC Scopes)
     path("v1/auth/demo-tokens/", demo_auth_tokens, name="v1-demo-tokens"),
     path("v1/auth/profile/", auth_profile, name="v1-auth-profile"),
     path("v1/auth/admin-only/", auth_admin_only, name="v1-auth-admin-only"),
+    path("v1/auth/jwt/demo/", jwt_demo_tokens, name="v1-jwt-demo"),
+    path("v1/auth/jwt/token/", TokenObtainPairView.as_view(), name="v1-jwt-token"),
+    path("v1/auth/jwt/refresh/", TokenRefreshView.as_view(), name="v1-jwt-refresh"),
+    path("v1/auth/jwt/verify-stateless/", jwt_stateless_verify, name="v1-jwt-stateless"),
+    path("v1/auth/scoped/audit-report/", ScopedAuditReportView.as_view(), name="v1-scoped-audit"),
+    path("v1/secure/", include(secure_router.urls)),
+
+    # Phase 2: Field-Level PII Encryption Vault & Audit Logs
+    path("v1/security/pii-vault/", pii_vault_view, name="v1-pii-vault"),
+    path("v1/audit-logs/", AuditLogListView.as_view(), name="v1-audit-logs"),
 
     # Concurrency & Race Conditions (Ticket Booking)
     path("v1/tickets/", ticket_events, name="v1-tickets"),

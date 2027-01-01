@@ -9,7 +9,9 @@ from rest_framework import serializers
 
 from .models import (
     AsyncJob,
+    AuditLog,
     Booking,
+    CustomerPIIVault,
     Payment,
     Task,
     TicketEvent,
@@ -183,3 +185,22 @@ class AsyncJobSerializer(serializers.ModelSerializer):
             "completed_at",
         ]
         read_only_fields = ["id", "status", "result", "created_at", "completed_at"]
+
+
+class CustomerPIIVaultSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CustomerPIIVault
+        fields = [
+            "id",
+            "customer_name",
+            "email_encrypted",
+            "national_id_encrypted",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+
+class AuditLogSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AuditLog
+        fields = ["id", "action", "model_name", "object_id", "actor", "changes", "created_at"]
